@@ -10,10 +10,34 @@
       "expo-router",
       "expo-dev-client",
       "expo-notifications",
-      ["expo-image-picker", { "photosPermission": "Travino bruker bilder du velger til minnene dine." }]
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Travino bruker bilder du velger til minnene dine."
+        }
+      ]
     ],
-    "ios": { "supportsTablet": true, "bundleIdentifier": "no.reisefolge.app" },
-    "web": { "bundler": "metro", "output": "single", "favicon": "./public/favicon.png" },
-    "experiments": { "typedRoutes": true }
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "no.travino.app"
+    },
+    "android": {
+      "package": "no.travino.app"
+    },
+    "web": {
+      "bundler": "metro",
+      "output": "single",
+      "favicon": "./public/favicon.png"
+    },
+    "experiments": {
+      "typedRoutes": true
+    },
+    "extra": {
+      "eas": {
+        "projectId": "02c9d59f-ab85-4852-bc35-5b0b19b04c81"
+      },
+      "router": {}
+    },
+    "owner": "fredrikn05"
   }
 }
