@@ -1,5 +1,8 @@
 export type PremiumPlanId = 'monthly' | 'annual';
 
+export const TRIAL_DAYS = 7;
+export const TRIAL_REMINDER_DAY = 5;
+
 export type PremiumPlan = {
   id: PremiumPlanId;
   storeProductId: string;
@@ -16,19 +19,19 @@ export type PremiumPlan = {
 export const PREMIUM_PLANS: Record<PremiumPlanId, PremiumPlan> = {
   monthly: {
     id: 'monthly',
-    storeProductId: 'travino_premium_monthly',
+    storeProductId: 'travino_plus_monthly_placeholder',
     label: '1 Month',
-    monthlyPrice: '$9.99 / month',
-    totalPrice: '$9.99',
+    monthlyPrice: '$6.99 / month',
+    totalPrice: '$6.99 / month',
     billingCopy: 'Billed monthly after your 7-day trial',
   },
   annual: {
     id: 'annual',
-    storeProductId: 'travino_premium_annual',
+    storeProductId: 'travino_plus_annual_placeholder',
     label: '12 Months',
-    monthlyPrice: '$5.99 / month',
-    totalPrice: '$71.88 billed annually',
-    crossedOutPrice: '$119.88',
+    monthlyPrice: '$34.99 / year',
+    totalPrice: '$34.99 / year',
+    crossedOutPrice: '$83.88',
     billingCopy: 'Billed annually after your 7-day trial',
     popular: true,
   },

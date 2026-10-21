@@ -7,6 +7,7 @@ import { colors, fonts } from '@/src/theme';
 import { Memory, MemoryLayout, Trip } from '@/src/store';
 import { formatJournalDate, parseTravelDate } from '@/src/dates';
 import { cacheMemoryImage } from '@/src/memory-image-cache';
+import { canUseStyle } from '@/src/lib/entitlements';
 
 const coverPalette = [
   { cover: '#29476D', shade: '#203B5D', ink: '#F9F0DB' },
@@ -21,10 +22,12 @@ type CoverArt = keyof typeof Ionicons.glyphMap;
 type BookPage = { id: string; pageIndex: number; day: string; place: string; memory?: Memory };
 type Spread = { id: string; left: BookPage; right: BookPage };
 
-export function journalPalette(index: number) { return coverPalette[index % coverPalette.length]; }
+export function journalPalette(index: number, isPlus = true) {
+  return canUseStyle('cover', isPlus) ? coverPalette[index % coverPalette.length] : coverPalette[0];
+}
 
-export function JournalBook({ trip, index, isPublic, onPress, onChangeVisibility, readOnly = false }: { trip: Trip; index: number; isPublic: boolean; onPress: () => void; onChangeVisibility?: () => void; readOnly?: boolean }) {
-  const palette = journalPalette(index);
+export function JournalBook({ trip, index, isPlus = true, isPublic, onPress, onChangeVisibility, readOnly = false }: { trip: Trip; index: number; isPlus?: boolean; isPublic: boolean; onPress: () => void; onChangeVisibility?: () => void; readOnly?: boolean }) {
+  const palette = journalPalette(index, isPlus);
   const destination = [trip.city, trip.country].filter(Boolean).join(', ');
   return <Pressable accessibilityRole="button" accessibilityLabel={`Open ${trip.title}, ${destination}`} onPress={onPress} style={({ pressed }) => [bookStyles.pressable, pressed && bookStyles.pressed]}>
     <View style={[bookStyles.cover, { backgroundColor: palette.cover }]}>
@@ -44,7 +47,7 @@ export function JournalBook({ trip, index, isPublic, onPress, onChangeVisibility
   </Pressable>;
 }
 
-export function MemoryJournal({ trip, coverIndex, isPublic, onAddMemory, onSaveCaption, onSaveLayout, onRemoveMemory, onChangeVisibility, readOnly = false }: { trip: Trip; coverIndex: number; isPublic: boolean; onAddMemory?: (page?: number) => void; onSaveCaption?: (memoryId: string, caption: string) => void; onSaveLayout?: (memoryId: string, layout: MemoryLayout) => void; onRemoveMemory?: (memoryId: string) => void; onChangeVisibility?: () => void; readOnly?: boolean }) {
+export function MemoryJournal({ trip, coverIndex, isPlus = true, isPublic, onAddMemory, onSaveCaption, onSaveLayout, onRemoveMemory, onChangeVisibility, readOnly = false }: { trip: Trip; coverIndex: number; isPlus?: boolean; isPublic: boolean; onAddMemory?: (page?: number) => void; onSaveCaption?: (memoryId: string, caption: string) => void; onSaveLayout?: (memoryId: string, layout: MemoryLayout) => void; onRemoveMemory?: (memoryId: string) => void; onChangeVisibility?: () => void; readOnly?: boolean }) {
   const router = useRouter();
   const { width } = useWindowDimensions();
   const spreadWidth = Math.min(width - 32, 520);
@@ -66,7 +69,7 @@ export function MemoryJournal({ trip, coverIndex, isPublic, onAddMemory, onSaveC
   const pages = useMemo(() => makeSpreads(trip), [trip]);
   const safePageIndex = Math.min(pageIndex, Math.max(pages.length - 1, 0));
   const current = pages[safePageIndex];
-  const palette = journalPalette(coverIndex);
+  const palette = journalPalette(coverIndex, isPlus);
   const readerBackground = palette.cover;
   const saveCaption = onSaveCaption ?? (() => undefined);
   const saveLayout = onSaveLayout ?? (() => undefined);
@@ -223,6 +226,7 @@ export function MemoryJournal({ trip, coverIndex, isPublic, onAddMemory, onSaveC
     {!readOnly && <View style={journalStyles.toolbar}>
       <Pressable accessibilityRole="button" accessibilityLabel={layoutEditing ? 'Finish editing page' : 'Edit page layout'} onPress={() => setLayoutEditing((value) => !value)} style={[journalStyles.toolButton, layoutEditing && journalStyles.toolButtonActive]}><Ionicons name={layoutEditing ? 'checkmark' : 'pencil'} size={21} color={layoutEditing ? '#FFFFFF' : colors.blue}/></Pressable>
       <Pressable accessibilityRole="button" accessibilityLabel="Add a photo after this spread" onPress={() => onAddMemory?.(addAfterCurrent)} style={journalStyles.toolButton}><Ionicons name="add" size={26} color={colors.blue}/></Pressable>
+      <Pressable accessibilityRole="button" accessibilityLabel="Export memory book PDF, coming soon" onPress={() => { if (!isPlus) router.push({ pathname: '/premium', params: { after: 'tabs', reason: 'pdf-export' } } as never); }} style={journalStyles.exportPlaceholder}><Ionicons name="lock-closed-outline" size={15} color={colors.muted}/><Text style={journalStyles.exportTitle}>PDF</Text><Text style={journalStyles.exportCopy}>{isPlus ? 'Coming soon' : 'Plus · Coming soon'}</Text></Pressable>
     </View>}
   </KeyboardAvoidingView>;
 }
@@ -362,5 +366,5 @@ const journalStyles = StyleSheet.create({
   blankPage: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 7 }, blankCopy: { color: '#887563', fontSize: 10, textAlign: 'center', lineHeight: 14 }, emptyTitle: { color: '#44362C', fontFamily: fonts.heading, textAlign: 'center', fontSize: 16, marginTop: 6 }, emptyCopy: { color: '#887563', textAlign: 'center', fontSize: 11, lineHeight: 16, marginTop: 4 }, paperButton: { marginTop: 12, borderRadius: 15, backgroundColor: '#E8C695', paddingHorizontal: 10, paddingVertical: 7 }, paperButtonText: { color: '#5A4335', fontSize: 10, fontWeight: '800' },
   pageArrow: { position: 'absolute', top: '50%', marginTop: -17, height: 34, width: 30, borderRadius: 17, backgroundColor: 'rgba(255,253,249,.9)', alignItems: 'center', justifyContent: 'center', shadowColor: '#61412C', shadowOpacity: .16, shadowRadius: 5, shadowOffset: { width: 0, height: 2 }, elevation: 3, zIndex: 12 }, leftPageArrow: { left: 7 }, rightPageArrow: { right: 7 },
   frontCover: { ...StyleSheet.absoluteFill, zIndex: 10, transformOrigin: 'left center' }, coverFace: { flex: 1, borderRadius: 11, padding: 26, alignItems: 'center', justifyContent: 'center', overflow: 'hidden' }, coverFaceSpine: { position: 'absolute', left: 0, top: 0, bottom: 0, width: 23 }, coverFaceTitle: { fontFamily: fonts.heading, textAlign: 'center', fontSize: 27, lineHeight: 32, marginTop: 14 }, coverFacePlace: { fontSize: 12, opacity: .86, marginTop: 5 }, coverFacePages: { position: 'absolute', left: 6, right: 6, bottom: 0, height: 13, backgroundColor: '#FFF9EE', borderTopWidth: 1, borderColor: '#E7DCCB' }, coverFaceRibbon: { position: 'absolute', bottom: -18, width: 22, height: 27, backgroundColor: '#E78B43' },
-  pageHint: { alignItems: 'center', gap: 2, minHeight: 34 }, pageHintText: { color: '#FFF8EB', fontFamily: fonts.heading, fontSize: 13 }, swipeHint: { color: '#D8C1AA', fontSize: 11 }, toolbar: { minHeight: 56, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 12 }, toolButton: { height: 50, width: 50, borderRadius: 25, backgroundColor: '#FFFFFF', alignItems: 'center', justifyContent: 'center', shadowColor: '#120B08', shadowOpacity: .2, shadowRadius: 8, shadowOffset: { width: 0, height: 4 }, elevation: 4 }, toolButtonActive: { backgroundColor: colors.blue },
+  pageHint: { alignItems: 'center', gap: 2, minHeight: 34 }, pageHintText: { color: '#FFF8EB', fontFamily: fonts.heading, fontSize: 13 }, swipeHint: { color: '#D8C1AA', fontSize: 11 }, toolbar: { minHeight: 56, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 12 }, toolButton: { height: 50, width: 50, borderRadius: 25, backgroundColor: '#FFFFFF', alignItems: 'center', justifyContent: 'center', shadowColor: '#120B08', shadowOpacity: .2, shadowRadius: 8, shadowOffset: { width: 0, height: 4 }, elevation: 4 }, toolButtonActive: { backgroundColor: colors.blue }, exportPlaceholder: { height: 50, minWidth: 72, paddingHorizontal: 8, borderRadius: 16, borderWidth: 1, borderColor: '#D8D1C6', backgroundColor: '#F4F0E9', alignItems: 'center', justifyContent: 'center', opacity: .72 }, exportTitle: { color: colors.muted, fontSize: 10, fontWeight: '900' }, exportCopy: { color: colors.muted, fontSize: 8, marginTop: 1 },
 });

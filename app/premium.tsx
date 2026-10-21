@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { AccessibilityInfo, Alert, Animated, Easing, Image, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { onboardingIllustrations } from '@/src/onboarding-illustrations';
-import { PREMIUM_PLANS, PremiumPlanId, purchasePremium, restorePremiumPurchases } from '@/src/lib/purchases';
+import { PREMIUM_PLANS, PremiumPlanId, purchasePremium, restorePremiumPurchases, TRIAL_DAYS, TRIAL_REMINDER_DAY } from '@/src/lib/purchases';
 import { useTravel } from '@/src/store';
 import { colors, fonts } from '@/src/theme';
 
@@ -18,14 +18,15 @@ const BENEFITS: Array<{ icon: keyof typeof Ionicons.glyphMap; text: string }> = 
 
 const TIMELINE: Array<{ day: string; icon: TimelineIcon; copy: (planLabel: string, monthlyPrice: string) => string }> = [
   { day: 'Today', icon: 'sparkles-outline', copy: () => 'Get instant access, unlock every feature' },
-  { day: 'Day 5', icon: 'notifications-outline', copy: () => 'Trial reminder, we will notify you before it ends' },
-  { day: 'Day 7', icon: 'checkmark-circle-outline', copy: (planLabel, monthlyPrice) => `Trial ends, you are charged for the ${planLabel} plan at ${monthlyPrice} unless you cancel in the App Store` },
+  { day: `Day ${TRIAL_REMINDER_DAY}`, icon: 'notifications-outline', copy: () => 'Trial reminder, we will notify you before it ends' },
+  { day: `Day ${TRIAL_DAYS}`, icon: 'checkmark-circle-outline', copy: (planLabel, monthlyPrice) => `Trial ends, you are charged for the ${planLabel} plan at ${monthlyPrice} unless you cancel in the App Store` },
 ];
 
 export default function PremiumScreen() {
-  const params = useLocalSearchParams<{ after?: string | string[] }>();
+  const params = useLocalSearchParams<{ after?: string | string[]; reason?: string | string[] }>();
   const after = Array.isArray(params.after) ? params.after[0] : params.after;
-  const { setPremium } = useTravel();
+  const reason = Array.isArray(params.reason) ? params.reason[0] : params.reason;
+  const { setPlan } = useTravel();
   const insets = useSafeAreaInsets();
   const { height } = useWindowDimensions();
   const reduceMotion = useReducedMotion();
@@ -35,6 +36,11 @@ export default function PremiumScreen() {
   const planPulse = useRef(new Animated.Value(1)).current;
   const compact = height < 740;
   const plan = PREMIUM_PLANS[selectedPlan];
+  const contextCopy = reason === 'trip-limit'
+    ? 'Free keeps one active trip open at a time. Plus lets you keep every adventure in motion.'
+    : reason === 'photo-limit'
+      ? 'Free includes 20 photos per memory book. Plus keeps every memory in one place.'
+      : 'Bring the people, plans and little memories that make a trip yours.';
 
   useEffect(() => {
     if (reduceMotion) {
@@ -66,7 +72,7 @@ export default function PremiumScreen() {
     try {
       const result = await purchasePremium(plan);
       if (result.status === 'purchased') {
-        setPremium(true);
+        setPlan('plus');
         finish();
       } else {
         Alert.alert('Purchases are not connected yet', result.reason);
@@ -82,7 +88,7 @@ export default function PremiumScreen() {
     try {
       const result = await restorePremiumPurchases();
       if (result.status === 'purchased') {
-        setPremium(true);
+        setPlan('plus');
         finish();
       } else {
         Alert.alert('Restore purchases', result.reason);
@@ -103,7 +109,7 @@ export default function PremiumScreen() {
         <Pressable accessibilityRole="button" accessibilityLabel="Close paywall" onPress={finish} hitSlop={10} style={({ pressed }) => [s.closeButton, pressed && s.pressed]}>
           <Ionicons name="close" size={23} color={colors.text}/>
         </Pressable>
-        <Text style={s.topLabel}>TRAVINO PREMIUM</Text>
+        <Text style={s.topLabel}>TRAVINO PLUS</Text>
         <View style={s.closeSpacer}/>
       </View>
 
@@ -112,8 +118,8 @@ export default function PremiumScreen() {
       </Animated.View>
 
       <Animated.View style={[s.headingBlock, enter(40, 18)]}>
-        <Text accessibilityRole="header" style={[s.title, compact && s.titleCompact]}>Plan trips together, for free for 7 days</Text>
-        <Text style={s.subtitle}>Bring the people, plans and little memories that make a trip yours.</Text>
+        <Text accessibilityRole="header" style={[s.title, compact && s.titleCompact]}>Plan trips together, for free for {TRIAL_DAYS} days</Text>
+        <Text style={s.subtitle}>{contextCopy}</Text>
       </Animated.View>
 
       <Animated.View style={[s.timeline, enter(80, 18)]} accessibilityLabel="Seven day free trial timeline">
