@@ -18,18 +18,35 @@ const BENEFITS: Array<{ icon: keyof typeof Ionicons.glyphMap; text: string }> = 
   { icon: 'sync-outline', text: 'Everything in sync in real time' },
 ];
 
-const timelineFor = (hasTrial: boolean, planLabel: string, price: string) => hasTrial
+const timelineFor = (hasTrial: boolean, planLabel: string, price?: string) => hasTrial
   ? [
       { day: 'Today', icon: 'sparkles-outline' as TimelineIcon, copy: 'Get instant access, unlock every feature' },
       { day: `Day ${TRIAL_REMINDER_DAY}`, icon: 'notifications-outline' as TimelineIcon, copy: 'Trial reminder, we will notify you before it ends' },
-      { day: `Day ${TRIAL_DAYS}`, icon: 'checkmark-circle-outline' as TimelineIcon, copy: `Trial ends, you are charged for the ${planLabel} plan at ${price} unless you cancel in the App Store` },
+      { day: `Day ${TRIAL_DAYS}`, icon: 'checkmark-circle-outline' as TimelineIcon, copy: `Trial ends, you are charged for the ${planLabel} plan${price ? ` at ${price}` : ''} unless you cancel in the App Store` },
     ]
   : [
       { day: 'Today', icon: 'sparkles-outline' as TimelineIcon, copy: 'Get instant access, unlock every feature' },
-      { day: 'After purchase', icon: 'checkmark-circle-outline' as TimelineIcon, copy: `Your ${planLabel} plan starts at ${price}. Cancel any time in the App Store.` },
+      { day: 'After purchase', icon: 'checkmark-circle-outline' as TimelineIcon, copy: `Your ${planLabel} plan starts${price ? ` at ${price}` : ''}. Cancel any time in the App Store.` },
     ];
 
-type DisplayPlan = (typeof PREMIUM_PLANS)[PremiumPlanId] & { aPackage?: PurchasesPackage; price: string; detail: string; introText?: string; total?: string };
+type DisplayPlan = (typeof PREMIUM_PLANS)[PremiumPlanId] & { aPackage?: PurchasesPackage; price?: string; detail?: string; introText?: string; total?: string };
+
+function introDuration(introPrice: NonNullable<PurchasesPackage['product']['introPrice']>) {
+  const unit = introPrice.periodUnit.toLowerCase();
+  const label = introPrice.periodNumberOfUnits === 1 ? unit : `${unit}s`;
+  return `${introPrice.periodNumberOfUnits} ${label} free`;
+}
+
+function planDetail(id: PremiumPlanId, aPackage?: PurchasesPackage) {
+  const price = aPackage?.product.priceString;
+  if (!price) return undefined;
+  if (id === 'yearly') {
+    const intro = aPackage.product.introPrice;
+    return intro && intro.price === 0 ? `${introDuration(intro)}, then ${price} per year` : `${price} per year`;
+  }
+  if (id === 'monthly') return `${price} per month`;
+  return `One-time purchase of ${price}`;
+}
 
 export default function PremiumScreen() {
   const params = useLocalSearchParams<{ after?: string | string[]; reason?: string | string[] }>();
@@ -53,17 +70,19 @@ export default function PremiumScreen() {
   const displayPlan: DisplayPlan = {
     ...plan,
     aPackage: selectedPackage,
-    price: selectedPackage?.product.priceString ?? (Platform.OS === 'web' ? 'Available in the app' : offeringsLoading ? 'Loading price…' : 'Not available'),
-    detail: selectedPackage?.product.subscriptionPeriod ? `Billed ${selectedPlan === 'lifetime' ? 'once' : selectedPlan === 'yearly' ? 'yearly' : 'monthly'}` : 'Store price shown at checkout',
-    introText: selectedPackage?.product.introPrice ? `Includes ${selectedPackage.product.introPrice.priceString === '$0.00' || selectedPackage.product.introPrice.price === 0 ? `${TRIAL_DAYS}-day free trial` : 'an introductory offer'}` : undefined,
+    price: selectedPackage?.product.priceString,
+    detail: planDetail(selectedPlan, selectedPackage),
+    introText: selectedPackage?.product.introPrice
+      ? selectedPackage.product.introPrice.price === 0 ? `Includes ${introDuration(selectedPackage.product.introPrice)}` : 'Includes an introductory offer'
+      : undefined,
     total: selectedPackage?.product.priceString,
   };
-  const hasTrial = Boolean(selectedPackage?.product.introPrice);
+  const hasTrial = selectedPackage?.product.introPrice?.price === 0;
   const timeline = useMemo(() => timelineFor(hasTrial, displayPlan.label, displayPlan.price), [displayPlan.label, displayPlan.price, hasTrial]);
   const contextCopy = reason === 'trip-limit'
-    ? 'Free keeps one active trip open at a time. Plus lets you keep every adventure in motion.'
+    ? 'Free keeps one active trip open at a time. Pro lets you keep every adventure in motion.'
     : reason === 'photo-limit'
-      ? 'Free includes 20 photos per memory book. Plus keeps every memory in one place.'
+      ? 'Free includes 20 photos per memory book. Pro keeps every memory in one place.'
       : 'Bring the people, plans and little memories that make a trip yours.';
 
   useEffect(() => {
@@ -86,9 +105,9 @@ export default function PremiumScreen() {
         yearly: packageForId(available, 'yearly'),
         lifetime: packageForId(available, 'lifetime'),
       });
-      if (!offerings && Platform.OS !== 'web') setOfferingsError('Plans are not available right now. Please try again in a moment.');
+      if (!offerings && Platform.OS !== 'web') setOfferingsError("We couldn't load the plans. Please try again in a moment.");
       setOfferingsLoading(false);
-    }).catch(() => { if (active) { setOfferingsLoading(false); setOfferingsError('Plans are not available right now. Please try again in a moment.'); } });
+    }).catch(() => { if (active) { setOfferingsLoading(false); setOfferingsError("We couldn't load the plans. Please try again in a moment."); } });
     return () => { active = false; };
   }, []);
 
@@ -120,9 +139,9 @@ export default function PremiumScreen() {
       const result = await purchasePremium(plan, selectedPackage);
       if (result.status === 'purchased' && result.isPlus) {
         setPlan('plus');
-        await showSuccessAndFinish('Plus is now active.');
+        await showSuccessAndFinish('Pro is now active.');
       } else if (result.status === 'purchased') {
-        setPurchaseMessage('The purchase completed, but Travino Plus is not active yet. Please try Restore purchases.');
+        setPurchaseMessage('The purchase completed, but Travino Pro is not active yet. Please try Restore purchases.');
       } else if (result.status === 'error' || result.status === 'unavailable') {
         setPurchaseMessage(result.reason);
       }
@@ -140,7 +159,7 @@ export default function PremiumScreen() {
         setPlan('plus');
         await showSuccessAndFinish('Your purchases were restored.');
       } else if (result.status === 'purchased') {
-        setPurchaseMessage('No active Travino Plus purchase was found.');
+        setPurchaseMessage('No active Travino Pro purchase was found.');
       } else if (result.status === 'error' || result.status === 'unavailable') {
         setPurchaseMessage(result.reason);
       }
@@ -160,7 +179,7 @@ export default function PremiumScreen() {
         <Pressable accessibilityRole="button" accessibilityLabel="Close paywall" onPress={finish} hitSlop={10} style={({ pressed }) => [s.closeButton, pressed && s.pressed]}>
           <Ionicons name="close" size={23} color={colors.text}/>
         </Pressable>
-        <Text style={s.topLabel}>TRAVINO PLUS</Text>
+        <Text style={s.topLabel}>TRAVINO PRO</Text>
         <View style={s.closeSpacer}/>
       </View>
 
@@ -169,11 +188,11 @@ export default function PremiumScreen() {
       </Animated.View>
 
       <Animated.View style={[s.headingBlock, enter(40, 18)]}>
-        <Text accessibilityRole="header" style={[s.title, compact && s.titleCompact]}>{hasTrial ? `Plan trips together, for free for ${TRIAL_DAYS} days` : 'Plan trips together with Travino Plus'}</Text>
+        <Text accessibilityRole="header" style={[s.title, compact && s.titleCompact]}>{hasTrial ? `Plan trips together, for free for ${TRIAL_DAYS} days` : 'Plan trips together with Travino Pro'}</Text>
         <Text style={s.subtitle}>{contextCopy}</Text>
       </Animated.View>
 
-      <Animated.View style={[s.timeline, enter(80, 18)]} accessibilityLabel={hasTrial ? 'Seven day free trial timeline' : 'Travino Plus purchase timeline'}>
+      <Animated.View style={[s.timeline, enter(80, 18)]} accessibilityLabel={hasTrial ? 'Seven day free trial timeline' : 'Travino Pro purchase timeline'}>
         {timeline.map((item, index) => <View key={item.day} style={s.timelineRow}>
           <View style={s.timelineRail}>
             <View style={s.timelineDot}><Ionicons name={item.icon} size={15} color={colors.blue}/></View>
@@ -188,9 +207,9 @@ export default function PremiumScreen() {
       </Animated.View>
 
       <Animated.View style={[s.plans, enter(160, 18)]} accessibilityLabel="Choose a premium plan">
-        <PlanCard plan={{ ...PREMIUM_PLANS.monthly, aPackage: packages.monthly, price: packages.monthly?.product.priceString ?? (Platform.OS === 'web' ? 'Available in the app' : offeringsLoading ? 'Loading price…' : 'Not available'), detail: 'Billed monthly' }} selected={selectedPlan === 'monthly'} pulse={planPulse} onPress={() => selectPlan('monthly')}/>
-        <PlanCard plan={{ ...PREMIUM_PLANS.yearly, aPackage: packages.yearly, price: packages.yearly?.product.priceString ?? (Platform.OS === 'web' ? 'Available in the app' : offeringsLoading ? 'Loading price…' : 'Not available'), detail: 'Billed yearly' }} selected={selectedPlan === 'yearly'} pulse={planPulse} onPress={() => selectPlan('yearly')}/>
-        <PlanCard plan={{ ...PREMIUM_PLANS.lifetime, aPackage: packages.lifetime, price: packages.lifetime?.product.priceString ?? (Platform.OS === 'web' ? 'Available in the app' : offeringsLoading ? 'Loading price…' : 'Not available'), detail: 'One-time purchase' }} selected={selectedPlan === 'lifetime'} pulse={planPulse} onPress={() => selectPlan('lifetime')}/>
+        <PlanCard plan={{ ...PREMIUM_PLANS.monthly, aPackage: packages.monthly, price: packages.monthly?.product.priceString, detail: planDetail('monthly', packages.monthly) }} selected={selectedPlan === 'monthly'} pulse={planPulse} onPress={() => selectPlan('monthly')}/>
+        <PlanCard plan={{ ...PREMIUM_PLANS.yearly, aPackage: packages.yearly, price: packages.yearly?.product.priceString, detail: planDetail('yearly', packages.yearly) }} selected={selectedPlan === 'yearly'} pulse={planPulse} onPress={() => selectPlan('yearly')}/>
+        <PlanCard plan={{ ...PREMIUM_PLANS.lifetime, aPackage: packages.lifetime, price: packages.lifetime?.product.priceString, detail: planDetail('lifetime', packages.lifetime) }} selected={selectedPlan === 'lifetime'} pulse={planPulse} onPress={() => selectPlan('lifetime')}/>
       </Animated.View>
 
       <Animated.View style={[s.actionBlock, enter(200, 18)]}>
@@ -214,11 +233,11 @@ export default function PremiumScreen() {
 }
 
 function PlanCard({ plan, selected, pulse, onPress }: { plan: DisplayPlan; selected: boolean; pulse: Animated.Value; onPress: () => void }) {
-  return <Pressable accessibilityRole="radio" accessibilityLabel={`${plan.label}, ${plan.price}`} accessibilityState={{ selected }} onPress={onPress} style={({ pressed }) => [s.planPressable, pressed && s.pressed]}>
+  return <Pressable accessibilityRole="radio" accessibilityLabel={`${plan.label}, ${plan.price ?? 'Loading price'}`} accessibilityState={{ selected }} onPress={onPress} style={({ pressed }) => [s.planPressable, pressed && s.pressed]}>
     <Animated.View style={[s.planCard, selected && s.selectedPlan, selected && { transform: [{ scale: pulse }] }]}>
       {plan.popular ? <View style={s.popularBadge}><Text style={s.popularText}>Popular</Text></View> : null}
       <View style={[s.planCheck, selected && s.planCheckSelected]}>{selected ? <Ionicons name="checkmark" size={17} color="#FFFFFF"/> : null}</View>
-      <View style={s.planMain}><Text style={s.planLabel}>{plan.label}</Text><Text style={s.planPrice}>{plan.price}</Text><Text style={s.planBilling}>{plan.detail}</Text></View>
+      <View style={s.planMain}><Text style={s.planLabel}>{plan.label}</Text>{plan.price ? <Text style={s.planPrice}>{plan.price}</Text> : <View style={s.planPriceLoading}><ActivityIndicator size="small" color={colors.blue}/><Text style={s.planLoadingText}>Loading price…</Text></View>}{plan.detail ? <Text style={s.planBilling}>{plan.detail}</Text> : null}</View>
     </Animated.View>
   </Pressable>;
 }
@@ -270,6 +289,8 @@ const s = StyleSheet.create({
   planMain: { flex: 1, minWidth: 0 },
   planLabel: { color: colors.text, fontSize: 15, fontWeight: '900' },
   planPrice: { color: colors.blue, fontSize: 16, fontWeight: '900', marginTop: 2 },
+  planPriceLoading: { flexDirection: 'row', alignItems: 'center', gap: 7, marginTop: 4 },
+  planLoadingText: { color: colors.muted, fontSize: 13, fontWeight: '700' },
   planBilling: { color: colors.muted, fontSize: 11, lineHeight: 15, marginTop: 2 },
   planTotal: { minWidth: 90, alignItems: 'flex-end' },
   crossedOut: { color: colors.muted, fontSize: 11, textDecorationLine: 'line-through' },

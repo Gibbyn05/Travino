@@ -13,12 +13,13 @@ export type PremiumPlan = {
   popular?: boolean;
 };
 
-// Product identifiers are configured in RevenueCat. Keep the placeholders here
-// so the paywall has one stable mapping while StoreKit and Play products are set up.
+// RevenueCat offerings are authoritative for the product and localized price.
+// These IDs document the intended store products; package matching also uses
+// RevenueCat's package type so the store product ID can differ per platform.
 export const PREMIUM_PLANS: Record<PremiumPlanId, PremiumPlan> = {
-  monthly: { id: 'monthly', storeProductId: 'travino_plus_monthly_placeholder', label: '1 Month' },
-  yearly: { id: 'yearly', storeProductId: 'travino_plus_yearly_placeholder', label: '12 Months', popular: true },
-  lifetime: { id: 'lifetime', storeProductId: 'travino_plus_lifetime_placeholder', label: 'Lifetime' },
+  monthly: { id: 'monthly', storeProductId: 'travino_pro_monthly', label: '1 Month' },
+  yearly: { id: 'yearly', storeProductId: 'travino_pro_yearly', label: '12 Months', popular: true },
+  lifetime: { id: 'lifetime', storeProductId: 'travino_pro_lifetime', label: 'Lifetime' },
 };
 
 export type PurchaseResult =
@@ -28,7 +29,7 @@ export type PurchaseResult =
   | { status: 'error'; reason: string };
 
 export async function purchasePremium(_plan: PremiumPlan, aPackage?: PurchasesPackage): Promise<PurchaseResult> {
-  if (!aPackage) return { status: 'unavailable', reason: 'This plan is not available right now.' };
+  if (!aPackage) return { status: 'unavailable', reason: 'This plan could not be loaded right now.' };
   const result = await purchaseRevenueCatPackage(aPackage);
   if (result.status === 'purchased') return { status: 'purchased', isPlus: hasRevenueCatEntitlement(result.customerInfo) };
   if (result.status === 'cancelled') return result;

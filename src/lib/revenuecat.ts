@@ -6,13 +6,14 @@ export const REVENUECAT_ENTITLEMENT_ID = 'travino_pro';
 export type RevenueCatPackageId = 'monthly' | 'yearly' | 'lifetime';
 
 // Public SDK keys are safe to ship in a client, but keep them in config rather
-// than in a screen. Replace the iOS test key with an appl_ key before release.
-const TEST_KEY = 'test_LFDQWHyJYIFAtVoGFKTvncPbUfv';
+// than in a screen. This is the live iOS public key for the Travino Pro app.
+// TODO: set the matching Android public key before shipping Android builds.
+const IOS_PUBLIC_KEY = 'appl_MXBUVhXYNQGgeElcgbYAVLwtTTU';
 export const REVENUECAT_IOS_API_KEY = process.env.EXPO_PUBLIC_REVENUECAT_IOS_API_KEY
   ?? process.env.EXPO_PUBLIC_REVENUECAT_IOS_KEY
-  ?? TEST_KEY;
+  ?? IOS_PUBLIC_KEY;
 export const REVENUECAT_ANDROID_API_KEY = process.env.EXPO_PUBLIC_REVENUECAT_ANDROID_API_KEY
-  ?? TEST_KEY;
+  ?? '';
 
 const CACHE_KEY = '@travino/revenuecat-entitlement-v1';
 let purchasesModule: typeof import('react-native-purchases') | null = null;
@@ -33,14 +34,16 @@ function apiKeyForPlatform() {
 
 export function configureRevenueCat() {
   const module = getPurchasesModule();
-  if (!module || configured) return false;
-  module.default.configure({ apiKey: apiKeyForPlatform() } as Parameters<typeof module.default.configure>[0]);
+  const apiKey = apiKeyForPlatform();
+  if (!module || !apiKey) return false;
+  if (configured) return true;
+  module.default.configure({ apiKey } as Parameters<typeof module.default.configure>[0]);
   configured = true;
   return true;
 }
 
 export function isRevenueCatAvailable() {
-  return Platform.OS !== 'web' && Boolean(getPurchasesModule());
+  return Platform.OS !== 'web' && Boolean(getPurchasesModule()) && Boolean(apiKeyForPlatform());
 }
 
 export function hasRevenueCatEntitlement(customerInfo: CustomerInfo | null | undefined) {
@@ -68,8 +71,7 @@ let cachedPlus: boolean | undefined;
 
 export function addRevenueCatCustomerInfoListener(listener: CustomerInfoUpdateListener) {
   const module = getPurchasesModule();
-  if (!module) return () => undefined;
-  configureRevenueCat();
+  if (!module || !configureRevenueCat()) return () => undefined;
   const wrappedListener: CustomerInfoUpdateListener = (customerInfo) => {
     void cacheEntitlement(customerInfo);
     listener(customerInfo);
@@ -80,8 +82,7 @@ export function addRevenueCatCustomerInfoListener(listener: CustomerInfoUpdateLi
 
 export async function refreshRevenueCatCustomerInfo() {
   const module = getPurchasesModule();
-  if (!module) return null;
-  configureRevenueCat();
+  if (!module || !configureRevenueCat()) return null;
   try {
     const customerInfo = await module.default.getCustomerInfo();
     await cacheEntitlement(customerInfo);
@@ -93,8 +94,7 @@ export async function refreshRevenueCatCustomerInfo() {
 
 export async function logInRevenueCat(userId: string) {
   const module = getPurchasesModule();
-  if (!module || !userId) return null;
-  configureRevenueCat();
+  if (!module || !userId || !configureRevenueCat()) return null;
   try {
     const result = await module.default.logIn(userId);
     await cacheEntitlement(result.customerInfo);
@@ -106,8 +106,7 @@ export async function logInRevenueCat(userId: string) {
 
 export async function logOutRevenueCat() {
   const module = getPurchasesModule();
-  if (!module) return null;
-  configureRevenueCat();
+  if (!module || !configureRevenueCat()) return null;
   try {
     const customerInfo = await module.default.logOut();
     await cacheEntitlement(customerInfo);
@@ -119,8 +118,7 @@ export async function logOutRevenueCat() {
 
 export async function getRevenueCatOfferings(): Promise<PurchasesOfferings | null> {
   const module = getPurchasesModule();
-  if (!module) return null;
-  configureRevenueCat();
+  if (!module || !configureRevenueCat()) return null;
   try { return await module.default.getOfferings(); } catch { return null; }
 }
 
@@ -142,8 +140,7 @@ function isCancelled(error: unknown, module: typeof import('react-native-purchas
 
 export async function purchaseRevenueCatPackage(aPackage: PurchasesPackage): Promise<RevenueCatPurchaseResult> {
   const module = getPurchasesModule();
-  if (!module) return { status: 'error', message: 'Purchases are available in the Travino app, not on the web.' };
-  configureRevenueCat();
+  if (!module || !configureRevenueCat()) return { status: 'error', message: 'Purchases are not configured for this platform yet.' };
   try {
     const result = await module.default.purchasePackage(aPackage);
     await cacheEntitlement(result.customerInfo);
@@ -156,8 +153,7 @@ export async function purchaseRevenueCatPackage(aPackage: PurchasesPackage): Pro
 
 export async function restoreRevenueCatPurchases(): Promise<RevenueCatPurchaseResult> {
   const module = getPurchasesModule();
-  if (!module) return { status: 'error', message: 'Purchases are available in the Travino app, not on the web.' };
-  configureRevenueCat();
+  if (!module || !configureRevenueCat()) return { status: 'error', message: 'Purchases are not configured for this platform yet.' };
   try {
     const customerInfo = await module.default.restorePurchases();
     await cacheEntitlement(customerInfo);
