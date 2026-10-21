@@ -1,5 +1,7 @@
 export type TravinoPlan = 'free' | 'plus';
 
+export const TRAVINO_PRO_ENTITLEMENT = 'travino_pro';
+
 export type PlusStyle =
   | 'default'
   | 'paper'
@@ -40,6 +42,13 @@ export function isPlus(plan: TravinoPlan | boolean | undefined, planExpiresAt?: 
   const expires = new Date(planExpiresAt).getTime();
   return Number.isNaN(expires) || expires > now.getTime();
 }
+
+/** RevenueCat is the authoritative source when customer information is available. */
+export function isPlusFromCustomerInfo(customerInfo: { entitlements?: { active?: Record<string, unknown> } } | null | undefined) {
+  return Boolean(customerInfo?.entitlements?.active?.[TRAVINO_PRO_ENTITLEMENT]);
+}
+
+export const isPro = isPlus;
 
 export function limits(plus: boolean): EntitlementLimits {
   return plus ? PLUS_LIMITS : FREE_LIMITS;

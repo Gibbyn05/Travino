@@ -6,6 +6,7 @@ import {
   canUseStyle,
   isActiveTrip,
   isPlus,
+  isPlusFromCustomerInfo,
   limits,
 } from '../src/lib/entitlements.ts';
 
@@ -22,6 +23,11 @@ test('plan expiry and debug override resolve Plus status', () => {
   assert.equal(isPlus('plus', '2026-10-22T00:00:00Z', false, today), true);
   assert.equal(isPlus('plus', '2026-10-20T00:00:00Z', false, today), false);
   assert.equal(isPlus('free', undefined, true, today), true);
+});
+
+test('RevenueCat travino_pro entitlement resolves Plus status', () => {
+  assert.equal(isPlusFromCustomerInfo({ entitlements: { active: { travino_pro: {} } } }), true);
+  assert.equal(isPlusFromCustomerInfo({ entitlements: { active: {} } }), false);
 });
 
 test('only one active trip is allowed on Free', () => {

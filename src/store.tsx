@@ -10,6 +10,7 @@ import { CompletionState } from './travel-levels';
 import { restoreItem } from './restore-item';
 import { prepareMemoryPhoto } from './memory-photo-processing';
 import { canAddMemoryPhoto, canCreateTrip, isPlus as resolveIsPlus, TravinoPlan } from './lib/entitlements';
+import { addRevenueCatCustomerInfoListener, configureRevenueCat, hasRevenueCatEntitlement, isRevenueCatAvailable, logInRevenueCat, logOutRevenueCat, readCachedRevenueCatEntitlement, refreshRevenueCatCustomerInfo } from './lib/revenuecat';
 
 export type Activity = { id: string; title: string; date: string; startTime: string; endTime?: string; location?: string; note?: string; participants?: string[] };
 export type PackingItem = { id: string; title: string; person?: string; category: string; done: boolean };
@@ -279,7 +280,7 @@ async function flushDirectMessageOutbox() {
 }
 
 export function TravelProvider({ children }: { children: ReactNode }) {
-  const [state, setState] = useState<StoredState>(initial); const [ready, setReady] = useState(false);
+  const [state, setState] = useState<StoredState>(initial); const [ready, setReady] = useState(false); const [revenueCatPlus, setRevenueCatPlus] = useState<boolean | undefined>(undefined);
   const remoteWrites = useRef(Promise.resolve());
   const resumedMemoryUploads = useRef(new Set<string>());
   const resumedProfilePhotoUpload = useRef(false);
@@ -292,6 +293,34 @@ export function TravelProvider({ children }: { children: ReactNode }) {
     const interval = setInterval(flush, 15_000);
     const appState = AppState.addEventListener('change', (nextState) => { if (nextState === 'active') flush(); });
     return () => { clearInterval(interval); appState.remove(); };
+  }, [ready]);
+  useEffect(() => {
+    if (!ready) return;
+    let active = true;
+    let unsubscribe: () => void = () => undefined;
+    void readCachedRevenueCatEntitlement().then((cached) => { if (active) setRevenueCatPlus(cached); });
+    if (!isRevenueCatAvailable()) return () => { active = false; };
+    configureRevenueCat();
+    const applyCustomerInfo = (customerInfo: Parameters<typeof hasRevenueCatEntitlement>[0]) => {
+      if (active) setRevenueCatPlus(hasRevenueCatEntitlement(customerInfo));
+    };
+    unsubscribe = addRevenueCatCustomerInfoListener(applyCustomerInfo);
+    const syncUser = async (userId?: string) => {
+      if (userId) await logInRevenueCat(userId);
+      else await logOutRevenueCat();
+      const customerInfo = await refreshRevenueCatCustomerInfo();
+      if (customerInfo) applyCustomerInfo(customerInfo);
+    };
+    void ensureGuestIdentity().then((user) => syncUser(user?.id)).catch(() => undefined);
+    const authSubscription = supabase?.auth.onAuthStateChange((event, session) => {
+      if (event === 'SIGNED_OUT') void syncUser();
+      else if (session?.user?.id) void syncUser(session.user.id);
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+      authSubscription?.data.subscription.unsubscribe();
+    };
   }, [ready]);
   const change = (update: (current: StoredState) => StoredState, syncRemotely = true) => setState((current) => { const next = update(current); storage.setItem(key, JSON.stringify(next)).catch(() => undefined); if (syncRemotely) persistRemote(next); return next; });
   const stageProfilePhoto = (uri: string) => new Promise<void>((resolve) => {
@@ -362,7 +391,10 @@ export function TravelProvider({ children }: { children: ReactNode }) {
     startProfilePhotoUpload(state.pendingProfilePhoto, state.profileName);
   }, [ready, state.pendingProfilePhoto, state.profileName, state.profilePhotoState]);
   const selectedTrip = state.trips.find((trip) => trip.id === state.selectedTripId) ?? state.trips[0];
-  const currentIsPlus = resolveIsPlus(state.plan, state.planExpiresAt, state.plusDebugEnabled);
+  const legacyPlus = resolveIsPlus(state.plan, state.planExpiresAt, state.plusDebugEnabled);
+  // On native, RevenueCat takes precedence once its cache has been read. The
+  // old profile plan remains a compatibility fallback for the first frame and web.
+  const currentIsPlus = state.plusDebugEnabled || (isRevenueCatAvailable() ? (revenueCatPlus === true || (revenueCatPlus === undefined && legacyPlus)) : legacyPlus);
   const value = useMemo<Store>(() => ({ ...state, ready, isPlus: currentIsPlus, selectedTrip,
     setSelectedTripId: (id) => change((s) => ({ ...s, selectedTripId: id })), saveProfile: (profileName, profileBio) => change((s) => ({ ...s, profileName, profileBio: profileBio ?? s.profileBio ?? '' })), completeOnboarding: ({ name, age, place, city, country }) => change((s) => ({ ...s, profileName: name, profileAge: age, profilePlace: place, profileCity: city, profileCountry: country, onboarded: true })),
     setProfilePhoto: async (uri) => {
@@ -387,7 +419,7 @@ export function TravelProvider({ children }: { children: ReactNode }) {
     setPlan: (plan, planExpiresAt) => { change((s) => ({ ...s, plan, planExpiresAt, premium: plan === 'plus' })); void ensureGuestIdentity().then((user) => user ? syncPlan(user.id, plan, planExpiresAt) : undefined).catch(() => undefined); },
     setPlusDebugEnabled: (enabled) => change((s) => ({ ...s, plusDebugEnabled: enabled })),
     setPremium: (premium) => { change((s) => ({ ...s, plan: premium ? 'plus' : 'free', premium })); }, markOnboarded: () => change((s) => ({ ...s, onboarded: true })),
-    createTrip: (draft) => { if (!canCreateTrip(state.trips, currentIsPlus)) return ''; const id = uid(); change((s) => { if (!canCreateTrip(s.trips, resolveIsPlus(s.plan, s.planExpiresAt, s.plusDebugEnabled))) return s; const trip: Trip = { ...draft, id, createdAt: new Date().toISOString(), destinationTimeZone: resolvedDestinationTimeZone(draft.city, draft.country, draft.destinationTimeZone, s.homeTimeZone), coverImage: stockCoverForCountry(draft.country), members: draft.members.filter(Boolean), activities: [], packing: [], wishes: [], memories: [] }; return { ...s, trips: [trip, ...s.trips], selectedTripId: id }; }); return id; },
+    createTrip: (draft) => { if (!canCreateTrip(state.trips, currentIsPlus)) return ''; const id = uid(); change((s) => { if (!canCreateTrip(s.trips, currentIsPlus)) return s; const trip: Trip = { ...draft, id, createdAt: new Date().toISOString(), destinationTimeZone: resolvedDestinationTimeZone(draft.city, draft.country, draft.destinationTimeZone, s.homeTimeZone), coverImage: stockCoverForCountry(draft.country), members: draft.members.filter(Boolean), activities: [], packing: [], wishes: [], memories: [] }; return { ...s, trips: [trip, ...s.trips], selectedTripId: id }; }); return id; },
     updateTrip, setTripCompletionState: (id, completionState) => updateTrip(id, { completionState, completedAt: completionState === 'completed' ? new Date().toISOString() : undefined }), deleteTrip: (id) => change((s) => { const trips = s.trips.filter((trip) => trip.id !== id); return { ...s, trips, selectedTripId: s.selectedTripId === id ? trips[0]?.id : s.selectedTripId }; }), addMember: (tripId, name, accountId) => { const trip = state.trips.find((item) => item.id === tripId); if (trip && name.trim()) updateTrip(tripId, { members: trip.members.includes(name.trim()) ? trip.members : [...trip.members, name.trim()], memberAccountIds: accountId ? { ...trip.memberAccountIds, [name.trim()]: accountId } : trip.memberAccountIds }); },
     addActivity: (tripId, item) => updateTrip(tripId, { activities: [...(state.trips.find((trip) => trip.id === tripId)?.activities ?? []), { ...item, id: uid() }].sort((a, b) => `${a.date} ${a.startTime}`.localeCompare(`${b.date} ${b.startTime}`)) }), updateActivity: (tripId, activityId, patch) => updateTrip(tripId, { activities: (state.trips.find((trip) => trip.id === tripId)?.activities ?? []).map((item) => item.id === activityId ? { ...item, ...patch } : item) }), removeActivity: (tripId, activityId) => updateTrip(tripId, { activities: (state.trips.find((trip) => trip.id === tripId)?.activities ?? []).filter((item) => item.id !== activityId) }),
     addPacking: (tripId, item) => updateTrip(tripId, { packing: [...(state.trips.find((trip) => trip.id === tripId)?.packing ?? []), { ...item, id: uid(), done: false }] }), togglePacking: (tripId, itemId) => updateTrip(tripId, { packing: (state.trips.find((trip) => trip.id === tripId)?.packing ?? []).map((item) => item.id === itemId ? { ...item, done: !item.done } : item) }), removePacking: (tripId, itemId) => updateTrip(tripId, { packing: (state.trips.find((trip) => trip.id === tripId)?.packing ?? []).filter((item) => item.id !== itemId) }),
@@ -439,7 +471,7 @@ export function TravelProvider({ children }: { children: ReactNode }) {
       const trip = state.trips.find((item) => item.id === tripId);
       if (!trip) return 'cancelled';
       const existing = trip?.memories ?? [];
-      const plus = resolveIsPlus(state.plan, state.planExpiresAt, state.plusDebugEnabled);
+      const plus = currentIsPlus;
       if (!canAddMemoryPhoto(existing.length, result.assets.length, plus)) return 'limit';
       const orderedExisting = [...existing].map((memory, sourceIndex) => ({ memory, sourceIndex })).sort((a, b) => (a.memory.bookPage ?? a.sourceIndex) - (b.memory.bookPage ?? b.sourceIndex) || a.sourceIndex - b.sourceIndex);
       const insertionPage = afterPage ?? Math.max(-1, orderedExisting.length - 1);
