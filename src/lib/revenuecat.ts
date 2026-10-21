@@ -1,4 +1,5 @@
 import { Platform } from 'react-native';
+import Constants, { ExecutionEnvironment } from 'expo-constants';
 import storage from './persistent-storage';
 import type { CustomerInfo, CustomerInfoUpdateListener, PurchasesOfferings, PurchasesPackage } from 'react-native-purchases';
 
@@ -21,6 +22,10 @@ let configured = false;
 
 function getPurchasesModule() {
   if (Platform.OS === 'web') return null;
+  // Expo Go includes the JS package but does not expose the native store. Do
+  // not call configure with a live App Store key there. Purchases run in an
+  // EAS development/preview build instead.
+  if (Constants.executionEnvironment === ExecutionEnvironment.StoreClient) return null;
   if (!purchasesModule) {
     // RevenueCat is a native module and must never be loaded by the web build.
     purchasesModule = require('react-native-purchases') as typeof import('react-native-purchases');
