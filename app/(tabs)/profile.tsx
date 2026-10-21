@@ -332,6 +332,8 @@ export default function ProfileScreen() {
         <View style={s.rowDivider}/>
         <ListRow icon="eye-outline" title="Preview onboarding" copy="Review the welcome flow without changing your profile or trips." onPress={() => router.push({ pathname: '/onboarding', params: { preview: '1', source: 'settings' } } as any)}/>
         <View style={s.rowDivider}/>
+        <ListRow icon="sparkles-outline" title="View paywall" copy="See Travino Plus plans and benefits." onPress={() => router.push({ pathname: '/premium', params: { after: 'tabs', reason: 'profile' } } as never)}/>
+        <View style={s.rowDivider}/>
         <Text style={s.settingsGroupLabel}>Travino</Text>
         <ListRow icon="sparkles-outline" tint={colors.purpleSoft} iconColor={colors.purple} title="Travino is growing gently" copy="Everything here is open while we keep shaping the first version for travellers."/>
       </Card>
