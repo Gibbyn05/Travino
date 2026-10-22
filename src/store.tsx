@@ -152,17 +152,23 @@ async function saveProfileAvatarUrl(userId: string, publicUrl: string, displayNa
 
 async function uploadProfilePhoto(uri: string, userId: string, displayName: string): Promise<ProfilePhotoUpload> {
   if (!supabase) return { publicUrl: uri, path: uri };
+  const contentType = 'image/jpeg';
   let image: Blob;
   try {
     const response = await fetch(uri);
     if (!response.ok) throw new Error(`Image picker file read returned HTTP ${response.status}`);
     image = await response.blob();
+    if (!image || typeof image !== 'object' || typeof (image as Blob).size !== 'number') {
+      throw new Error('Image picker did not return a Blob or ArrayBuffer');
+    }
   } catch (error) {
-    throw new Error(`Image picker read failed: ${formatSupabaseError(error)}`);
+    throw new Error(`Step picker failed: ${formatSupabaseError(error)}`);
   }
   const path = profileAvatarPath(userId);
-  const { error: uploadError } = await supabase.storage.from('profile-avatars').upload(path, image, { contentType: 'image/jpeg', upsert: false });
-  if (uploadError) throw new Error(`Storage upload failed: ${formatSupabaseError(uploadError)}`);
+  if (!path.startsWith(`${userId}/`)) throw new Error(`Step upload failed: Storage path is not inside the current user folder (${path})`);
+  console.info('[Profile photo] Uploading avatar', { userId, path, contentType, uriScheme: uri.split(':', 1)[0] || 'unknown', blobSize: image.size, blobType: image.type || 'unknown' });
+  const { error: uploadError } = await supabase.storage.from('profile-avatars').upload(path, image, { contentType, upsert: false });
+  if (uploadError) throw new Error(`Step upload failed: ${formatSupabaseError(uploadError)}`);
   const { data } = supabase.storage.from('profile-avatars').getPublicUrl(path);
   const publicUrl = data.publicUrl;
   if (!publicUrl) throw new Error('Storage did not return a public profile photo URL');
@@ -181,7 +187,7 @@ function enqueueProfilePhotoUpload(
     try {
       if (!supabase) throw new Error('Supabase client is not configured. Missing EXPO_PUBLIC_SUPABASE_URL or EXPO_PUBLIC_SUPABASE_ANON_KEY.');
       onState('saving');
-      const user = await ensureGuestIdentity();
+      const user = await ensureGuestIdentity().catch((error) => { throw new Error(`Step auth/session failed: ${formatSupabaseError(error)}`); });
       if (!user) throw new Error('Supabase session is missing or expired');
       for (let attempt = 0; attempt < 3; attempt += 1) {
         try {
@@ -194,8 +200,10 @@ function enqueueProfilePhotoUpload(
         }
       }
     } catch (error) {
-      console.error('[Profile photo] Upload or profile update failed', error);
-      onState('retry', undefined, formatSupabaseError(error));
+      const message = formatSupabaseError(error);
+      console.error('[Profile photo] Upload or profile update failed', { error: message });
+      if (!__DEV__) Alert.alert('Profile photo could not be saved', message, [{ text: 'OK' }]);
+      onState('retry', undefined, message);
     }
   });
 }
