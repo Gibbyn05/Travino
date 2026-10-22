@@ -1,5 +1,5 @@
 import * as ImagePicker from 'expo-image-picker';
-import { AppState } from 'react-native';
+import { Alert, AppState } from 'react-native';
 import { createContext, ReactNode, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { stockCoverForCountry } from './country-images';
 import { ensureGuestIdentity, supabase } from './lib/supabase';
@@ -11,6 +11,7 @@ import { restoreItem } from './restore-item';
 import { prepareMemoryPhoto } from './memory-photo-processing';
 import { canAddMemoryPhoto, canCreateTrip, isPlus as resolveIsPlus, TravinoPlan } from './lib/entitlements';
 import { addRevenueCatCustomerInfoListener, configureRevenueCat, hasRevenueCatEntitlement, isRevenueCatAvailable, logInRevenueCat, logOutRevenueCat, readCachedRevenueCatEntitlement, refreshRevenueCatCustomerInfo } from './lib/revenuecat';
+import { cancelDepartureReminder, DEFAULT_REMINDER_PREFERENCES, registerForPushNotifications, requestLocalNotificationPermission, scheduleAllTripReminders, ReminderPreferences } from './notifications';
 
 export type Activity = { id: string; title: string; date: string; startTime: string; endTime?: string; location?: string; note?: string; participants?: string[] };
 export type PackingItem = { id: string; title: string; person?: string; category: string; done: boolean };
@@ -23,9 +24,9 @@ export type MemoryLayout = { x: number; y: number; scale: number; rotation: numb
 export type MemorySaveState = 'saving' | 'saved' | 'retry';
 export type Memory = { id: string; image: string; thumbnail?: string; date: string; location?: string; text?: string; caption?: string; bookPage?: number; layout?: MemoryLayout; saveState?: MemorySaveState; saveError?: string; uploadReady?: boolean; sourceWidth?: number; sourceHeight?: number };
 export type MemoryBookVisibility = 'public' | 'private';
-export type Trip = { id: string; sharedTripId?: string; title: string; city: string; country: string; destinationTimeZone?: string; startDate: string; endDate: string; createdAt?: string; completedAt?: string; completionState?: CompletionState; members: string[]; memberAccountIds?: Record<string, string>; coverImage?: string; icon?: string; color?: string; reminderNotificationIds?: string[]; memoryBookVisibility?: MemoryBookVisibility; activities: Activity[]; packing: PackingItem[]; wishes: Wish[]; memories: Memory[] };
-export type DraftTrip = Pick<Trip, 'title' | 'city' | 'country' | 'startDate' | 'endDate' | 'members' | 'coverImage'> & Partial<Pick<Trip, 'sharedTripId' | 'icon' | 'color' | 'destinationTimeZone'>>;
-type StoredState = { profileName: string; profileBio?: string; profileAge?: number; profilePlace?: string; profileCity?: string; profileCountry?: string; profilePhoto?: string; pendingProfilePhoto?: string; profilePhotoState?: MemorySaveState; profilePhotoError?: string; profileFrameId?: string; profileAccessoryId?: string; homeTimeZone?: string; homeCountry?: string; premium: boolean; plan: TravinoPlan; planExpiresAt?: string; plusDebugEnabled: boolean; memoryBooksPublicByDefault: boolean; trips: Trip[]; selectedTripId?: string; onboarded: boolean };
+export type Trip = { id: string; sharedTripId?: string; title: string; city: string; country: string; currency?: string; destinationTimeZone?: string; startDate: string; startTime?: string; endDate: string; createdAt?: string; completedAt?: string; completionState?: CompletionState; members: string[]; memberAccountIds?: Record<string, string>; coverImage?: string; icon?: string; color?: string; reminderNotificationIds?: string[]; departureReminderNotificationId?: string; memoryBookVisibility?: MemoryBookVisibility; activities: Activity[]; packing: PackingItem[]; wishes: Wish[]; memories: Memory[] };
+export type DraftTrip = Pick<Trip, 'title' | 'city' | 'country' | 'startDate' | 'endDate' | 'members' | 'coverImage'> & Partial<Pick<Trip, 'sharedTripId' | 'icon' | 'color' | 'destinationTimeZone' | 'startTime'>>;
+type StoredState = { profileName: string; profileBio?: string; profileAge?: number; profilePlace?: string; profileCity?: string; profileCountry?: string; profilePhoto?: string; pendingProfilePhoto?: string; profilePhotoState?: MemorySaveState; profilePhotoError?: string; profileFrameId?: string; profileAccessoryId?: string; homeTimeZone?: string; homeCountry?: string; premium: boolean; plan: TravinoPlan; planExpiresAt?: string; plusDebugEnabled: boolean; memoryBooksPublicByDefault: boolean; tripRemindersEnabled: boolean; tripRemindersPrompted: boolean; tripReminderPreferences: ReminderPreferences; friendActivityNotificationsEnabled: boolean; tripMemberNotificationsEnabled: boolean; trips: Trip[]; selectedTripId?: string; onboarded: boolean };
 
 const key = '@travino/state-v2';
 const legacyKey = ['@reise', 'folge/state-v2'].join('');
@@ -39,7 +40,7 @@ const memoryObjectPath = (memory: Memory, userId: string) => {
 const memoryThumbnailPath = (memory: Memory, userId: string) => `${userId}/${memory.id.replace(/[^a-z0-9_-]/gi, '_')}-thumb.jpg`;
 const profileAvatarPath = (userId: string) => `${userId}/avatar-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.jpg`;
 const defaultHomeTimeZone = deviceTimeZone();
-const initial: StoredState = { profileName: '', homeTimeZone: defaultHomeTimeZone, homeCountry: countryForTimeZone(defaultHomeTimeZone), premium: false, plan: 'free', plusDebugEnabled: false, memoryBooksPublicByDefault: false, trips: [], onboarded: false };
+const initial: StoredState = { profileName: '', homeTimeZone: defaultHomeTimeZone, homeCountry: countryForTimeZone(defaultHomeTimeZone), premium: false, plan: 'free', plusDebugEnabled: false, memoryBooksPublicByDefault: false, tripRemindersEnabled: false, tripRemindersPrompted: false, tripReminderPreferences: DEFAULT_REMINDER_PREFERENCES, friendActivityNotificationsEnabled: true, tripMemberNotificationsEnabled: true, trips: [], onboarded: false };
 const timeZoneFieldsNeedMigration = (raw: unknown, hydrated: StoredState) => {
   if (!raw || typeof raw !== 'object') return false;
   const saved = raw as Partial<StoredState>;
@@ -61,12 +62,17 @@ const stateFrom = (value: unknown): StoredState | null => {
     plan,
     premium: plan === 'plus',
     plusDebugEnabled: Boolean(state.plusDebugEnabled),
+    tripRemindersEnabled: Boolean(state.tripRemindersEnabled),
+    tripRemindersPrompted: Boolean(state.tripRemindersPrompted),
+    tripReminderPreferences: { ...DEFAULT_REMINDER_PREFERENCES, ...(state.tripReminderPreferences ?? {}) },
+    friendActivityNotificationsEnabled: state.friendActivityNotificationsEnabled !== false,
+    tripMemberNotificationsEnabled: state.tripMemberNotificationsEnabled !== false,
     homeTimeZone,
     homeCountry: state.homeCountry ?? countryForTimeZone(homeTimeZone),
     trips: state.trips.map((trip) => ({ ...trip, destinationTimeZone: resolvedDestinationTimeZone(trip.city, trip.country, trip.destinationTimeZone, homeTimeZone), coverImage: stockCoverForCountry(trip.country) })),
   };
 };
-type Store = StoredState & { ready: boolean; isPlus: boolean; selectedTrip?: Trip; setSelectedTripId: (id?: string) => void; saveProfile: (name: string, bio?: string) => void; completeOnboarding: (profile: { name: string; age: number; place: string; city?: string; country?: string }) => void; setProfilePhoto: (uri?: string) => Promise<void>; retryProfilePhoto: () => void; setProfileFrame: (frameId?: string) => void; setProfileAccessory: (accessoryId?: string) => void; setPlan: (plan: TravinoPlan, planExpiresAt?: string) => void; setPlusDebugEnabled: (enabled: boolean) => void; createTrip: (draft: DraftTrip) => string; updateTrip: (id: string, patch: Partial<Trip>) => void; setTripCompletionState: (id: string, state?: CompletionState) => void; deleteTrip: (id: string) => void; addMember: (tripId: string, name: string, accountId?: string) => void; addActivity: (tripId: string, item: Omit<Activity, 'id'>) => void; updateActivity: (tripId: string, activityId: string, patch: Partial<Activity>) => void; removeActivity: (tripId: string, activityId: string) => void; restoreActivity: (tripId: string, item: Activity, index: number) => void; addPacking: (tripId: string, item: Omit<PackingItem, 'id' | 'done'>) => void; togglePacking: (tripId: string, itemId: string) => void; removePacking: (tripId: string, itemId: string) => void; restorePacking: (tripId: string, item: PackingItem, index: number) => void; copyPacking: (fromTripId: string, toTripId: string, categories: string[]) => void; addWish: (tripId: string, item: Omit<Wish, 'id' | 'voted' | 'reactions'>) => void; toggleWish: (tripId: string, wishId: string) => void; setWishReaction: (tripId: string, wishId: string, voterId: string, displayName: string, reaction?: WishReaction) => void; removeWish: (tripId: string, wishId: string) => void; moveWishToPlan: (tripId: string, wishId: string) => void; addPhoto: (tripId: string, page?: number) => Promise<'saved' | 'limit' | 'cancelled'>; setMemoryCaption: (tripId: string, memoryId: string, caption: string) => void; setMemoryLayout: (tripId: string, memoryId: string, layout: MemoryLayout) => void; removeMemory: (tripId: string, memoryId: string) => void; setMemoryBooksPublicByDefault: (isPublic: boolean) => void; setTripMemoryBookVisibility: (tripId: string, visibility?: MemoryBookVisibility) => void; syncMemoryBookPhotos: () => Promise<number>; setPremium: (premium: boolean) => void; markOnboarded: () => void };
+type Store = StoredState & { ready: boolean; isPlus: boolean; selectedTrip?: Trip; setSelectedTripId: (id?: string) => void; saveProfile: (name: string, bio?: string) => void; completeOnboarding: (profile: { name: string; age: number; place: string; city?: string; country?: string }) => void; setProfilePhoto: (uri?: string) => Promise<void>; retryProfilePhoto: () => void; setProfileFrame: (frameId?: string) => void; setProfileAccessory: (accessoryId?: string) => void; setPlan: (plan: TravinoPlan, planExpiresAt?: string) => void; setPlusDebugEnabled: (enabled: boolean) => void; setTripRemindersEnabled: (enabled: boolean) => void; setTripReminderPreference: (key: keyof ReminderPreferences, enabled: boolean) => void; setFriendActivityNotificationsEnabled: (enabled: boolean) => void; setTripMemberNotificationsEnabled: (enabled: boolean) => void; createTrip: (draft: DraftTrip) => string; updateTrip: (id: string, patch: Partial<Trip>) => void; setTripCompletionState: (id: string, state?: CompletionState) => void; deleteTrip: (id: string) => void; addMember: (tripId: string, name: string, accountId?: string) => void; addActivity: (tripId: string, item: Omit<Activity, 'id'>) => void; updateActivity: (tripId: string, activityId: string, patch: Partial<Activity>) => void; removeActivity: (tripId: string, activityId: string) => void; restoreActivity: (tripId: string, item: Activity, index: number) => void; addPacking: (tripId: string, item: Omit<PackingItem, 'id' | 'done'>) => void; togglePacking: (tripId: string, itemId: string) => void; removePacking: (tripId: string, itemId: string) => void; restorePacking: (tripId: string, item: PackingItem, index: number) => void; copyPacking: (fromTripId: string, toTripId: string, categories: string[]) => void; addWish: (tripId: string, item: Omit<Wish, 'id' | 'voted' | 'reactions'>) => void; toggleWish: (tripId: string, wishId: string) => void; setWishReaction: (tripId: string, wishId: string, voterId: string, displayName: string, reaction?: WishReaction) => void; removeWish: (tripId: string, wishId: string) => void; moveWishToPlan: (tripId: string, wishId: string) => void; addPhoto: (tripId: string, page?: number) => Promise<'saved' | 'limit' | 'cancelled'>; setMemoryCaption: (tripId: string, memoryId: string, caption: string) => void; setMemoryLayout: (tripId: string, memoryId: string, layout: MemoryLayout) => void; removeMemory: (tripId: string, memoryId: string) => void; setMemoryBooksPublicByDefault: (isPublic: boolean) => void; setTripMemoryBookVisibility: (tripId: string, visibility?: MemoryBookVisibility) => void; syncMemoryBookPhotos: () => Promise<number>; setPremium: (premium: boolean) => void; markOnboarded: () => void };
 const TravelContext = createContext<Store | null>(null);
 
 async function syncMemoryPhoto(trip: Trip, memory: Memory, userId: string, bookPublic: boolean, contentType = 'image/jpeg') {
@@ -136,23 +142,27 @@ type ProfilePhotoUpload = { publicUrl: string; path: string };
 
 async function saveProfileAvatarUrl(userId: string, publicUrl: string, displayName: string) {
   const client = supabase;
-  if (!client) return;
+  if (!client) throw new Error('Supabase client is not configured. Missing EXPO_PUBLIC_SUPABASE_URL or EXPO_PUBLIC_SUPABASE_ANON_KEY.');
   const { error: ensureError } = await client.rpc('ensure_my_profile', { p_display_name: displayName.trim() || 'Traveler' });
-  if (ensureError) throw ensureError;
+  if (ensureError) throw new Error(`Profile setup failed: ${formatSupabaseError(ensureError)}`);
   const { data, error } = await client.from('profiles').update({ avatar_url: publicUrl }).eq('id', userId).select('id, avatar_url').maybeSingle();
-  if (error) throw error;
-  if (!data?.id || data.avatar_url !== publicUrl) throw new Error('Profile avatar URL was not saved');
+  if (error) throw new Error(`Profile avatar update failed: ${formatSupabaseError(error)}`);
+  if (!data?.id || data.avatar_url !== publicUrl) throw new Error('Profile avatar update returned no row. Check the profiles SELECT and UPDATE RLS policies.');
 }
 
 async function uploadProfilePhoto(uri: string, userId: string, displayName: string): Promise<ProfilePhotoUpload> {
   if (!supabase) return { publicUrl: uri, path: uri };
-  const image = await fetch(uri).then((response) => {
-    if (!response.ok) throw new Error('Could not read the photo');
-    return response.blob();
-  });
+  let image: Blob;
+  try {
+    const response = await fetch(uri);
+    if (!response.ok) throw new Error(`Image picker file read returned HTTP ${response.status}`);
+    image = await response.blob();
+  } catch (error) {
+    throw new Error(`Image picker read failed: ${formatSupabaseError(error)}`);
+  }
   const path = profileAvatarPath(userId);
   const { error: uploadError } = await supabase.storage.from('profile-avatars').upload(path, image, { contentType: 'image/jpeg', upsert: false });
-  if (uploadError) throw uploadError;
+  if (uploadError) throw new Error(`Storage upload failed: ${formatSupabaseError(uploadError)}`);
   const { data } = supabase.storage.from('profile-avatars').getPublicUrl(path);
   const publicUrl = data.publicUrl;
   if (!publicUrl) throw new Error('Storage did not return a public profile photo URL');
@@ -169,13 +179,10 @@ function enqueueProfilePhotoUpload(
 ) {
   profilePhotoUploadTail = profilePhotoUploadTail.catch(() => undefined).then(async () => {
     try {
-      if (!supabase) {
-        onState('saved', { publicUrl: uri, path: uri });
-        return;
-      }
+      if (!supabase) throw new Error('Supabase client is not configured. Missing EXPO_PUBLIC_SUPABASE_URL or EXPO_PUBLIC_SUPABASE_ANON_KEY.');
       onState('saving');
-      const user = await ensureGuestIdentity().catch(() => null);
-      if (!user) throw new Error('Waiting for a connection');
+      const user = await ensureGuestIdentity();
+      if (!user) throw new Error('Supabase session is missing or expired');
       for (let attempt = 0; attempt < 3; attempt += 1) {
         try {
           const uploaded = await uploadProfilePhoto(uri, user.id, displayName);
@@ -188,9 +195,18 @@ function enqueueProfilePhotoUpload(
       }
     } catch (error) {
       console.error('[Profile photo] Upload or profile update failed', error);
-      onState('retry', undefined, error instanceof Error ? error.message : 'Could not save just now');
+      onState('retry', undefined, formatSupabaseError(error));
     }
   });
+}
+
+function formatSupabaseError(error: unknown) {
+  const value = error as { message?: unknown; code?: unknown; details?: unknown; hint?: unknown } | null;
+  const lines = [String(value?.message ?? (error instanceof Error ? error.message : error))];
+  if (value?.code) lines.push(`code: ${String(value.code)}`);
+  if (value?.details) lines.push(`details: ${String(value.details)}`);
+  if (value?.hint) lines.push(`hint: ${String(value.hint)}`);
+  return lines.join(' · ');
 }
 
 function enqueueProfilePhotoRemoval(onComplete: (saved: boolean) => void) {
@@ -238,8 +254,8 @@ async function syncPlan(userId: string, plan: TravinoPlan, planExpiresAt?: strin
   await supabase.from('profiles').update({ plan, plan_expires_at: planExpiresAt ?? null }).eq('id', userId);
 }
 
-async function fetchProfileRecord(client: NonNullable<typeof supabase>, userId: string): Promise<{ id: string; avatar_url?: string | null; plan?: TravinoPlan; plan_expires_at?: string | null } | null | undefined> {
-  const current = await client.from('profiles').select('id, avatar_url, plan, plan_expires_at').eq('id', userId).maybeSingle();
+async function fetchProfileRecord(client: NonNullable<typeof supabase>, userId: string): Promise<{ id: string; avatar_url?: string | null; plan?: TravinoPlan; plan_expires_at?: string | null; friend_activity_notifications_enabled?: boolean; trip_member_notifications_enabled?: boolean; time_zone?: string | null } | null | undefined> {
+  const current = await client.from('profiles').select('id, avatar_url, plan, plan_expires_at, friend_activity_notifications_enabled, trip_member_notifications_enabled, time_zone').eq('id', userId).maybeSingle();
   if (!current.error) return current.data;
   // Keep existing users working while the entitlement migration is rolling out.
   const legacy = await client.from('profiles').select('id, avatar_url').eq('id', userId).maybeSingle();
@@ -312,6 +328,7 @@ export function TravelProvider({ children }: { children: ReactNode }) {
           });
           if (user) {
             remoteUser = user;
+            void client.from('profiles').update({ time_zone: deviceTimeZone() }).eq('id', user.id).then(({ error }) => { if (error) console.warn('[Notifications] Could not update device time zone', error.message); });
             const [{ data }, remoteProfile] = await Promise.all([
               client.from('travel_states').select('payload').eq('user_id', user.id).maybeSingle(),
               fetchProfileRecord(client, user.id),
@@ -333,6 +350,12 @@ export function TravelProvider({ children }: { children: ReactNode }) {
             }
             if (remoteProfile?.avatar_url) next = { ...next, profilePhoto: remoteProfile.avatar_url, profilePhotoState: 'saved' };
             if (remoteProfile?.plan === 'plus' || remoteProfile?.plan === 'free') next = { ...next, plan: remoteProfile.plan, premium: remoteProfile.plan === 'plus', planExpiresAt: remoteProfile.plan_expires_at ?? undefined };
+            if (remoteProfile) next = {
+              ...next,
+              friendActivityNotificationsEnabled: remoteProfile.friend_activity_notifications_enabled !== false,
+              tripMemberNotificationsEnabled: remoteProfile.trip_member_notifications_enabled !== false,
+              homeTimeZone: remoteProfile.time_zone || next.homeTimeZone,
+            };
           }
         }
       } catch (error) {
@@ -391,6 +414,17 @@ export function TravelProvider({ children }: { children: ReactNode }) {
     };
   }, [ready]);
   const change = (update: (current: StoredState) => StoredState, syncRemotely = true) => setState((current) => { const next = update(current); storage.setItem(key, JSON.stringify(next)).catch(() => undefined); if (syncRemotely) persistRemote(next); return next; });
+  const rescheduleTripReminders = (trip: Trip, enabled = state.tripRemindersEnabled, preferences = state.tripReminderPreferences) => {
+    if (!enabled) {
+      const ids = [...(trip.reminderNotificationIds ?? []), trip.departureReminderNotificationId].filter(Boolean) as string[];
+      ids.forEach((id) => { void cancelDepartureReminder(id); });
+      if (ids.length) change((current) => ({ ...current, trips: current.trips.map((item) => item.id === trip.id ? { ...item, reminderNotificationIds: [], departureReminderNotificationId: undefined } : item) }));
+      return;
+    }
+    void scheduleAllTripReminders(trip, preferences).then((result) => {
+      change((current) => ({ ...current, trips: current.trips.map((item) => item.id === trip.id ? { ...item, reminderNotificationIds: result.ids, departureReminderNotificationId: result.ids[0] } : item) }));
+    }).catch((error) => console.error('[Notifications] Could not schedule departure reminder', error));
+  };
   const stageProfilePhoto = (uri: string) => new Promise<void>((resolve) => {
     setState((current) => {
       const next = { ...current, pendingProfilePhoto: uri, profilePhotoState: 'saving' as const, profilePhotoError: undefined };
@@ -398,16 +432,105 @@ export function TravelProvider({ children }: { children: ReactNode }) {
       return next;
     });
   });
-  const updateTrip = (id: string, patch: Partial<Trip>) => change((s) => ({ ...s, trips: s.trips.map((trip) => {
-    if (trip.id !== id) return trip;
-    const next = { ...trip, ...patch };
-    return { ...next, destinationTimeZone: resolvedDestinationTimeZone(next.city, next.country, next.destinationTimeZone, s.homeTimeZone) };
-  }) }));
-  const updateTripLocally = (id: string, patch: Partial<Trip>) => change((s) => ({ ...s, trips: s.trips.map((trip) => {
-    if (trip.id !== id) return trip;
-    const next = { ...trip, ...patch };
-    return { ...next, destinationTimeZone: resolvedDestinationTimeZone(next.city, next.country, next.destinationTimeZone, s.homeTimeZone) };
-  }) }), false);
+  const updateTrip = (id: string, patch: Partial<Trip>) => {
+    const currentTrip = state.trips.find((trip) => trip.id === id);
+    if (!currentTrip) return;
+    const nextTrip = { ...currentTrip, ...patch, destinationTimeZone: resolvedDestinationTimeZone(patch.city ?? currentTrip.city, patch.country ?? currentTrip.country, patch.destinationTimeZone ?? currentTrip.destinationTimeZone, state.homeTimeZone) };
+    change((s) => ({ ...s, trips: s.trips.map((trip) => trip.id === id ? { ...trip, ...patch, destinationTimeZone: resolvedDestinationTimeZone(patch.city ?? trip.city, patch.country ?? trip.country, patch.destinationTimeZone ?? trip.destinationTimeZone, s.homeTimeZone) } : trip) }));
+    rescheduleTripReminders(nextTrip);
+  };
+  const updateTripLocally = (id: string, patch: Partial<Trip>) => {
+    const currentTrip = state.trips.find((trip) => trip.id === id);
+    if (!currentTrip) return;
+    const nextTrip = { ...currentTrip, ...patch };
+    change((s) => ({ ...s, trips: s.trips.map((trip) => {
+      if (trip.id !== id) return trip;
+      const next = { ...trip, ...patch };
+      return { ...next, destinationTimeZone: resolvedDestinationTimeZone(next.city, next.country, next.destinationTimeZone, s.homeTimeZone) };
+    }) }), false);
+    rescheduleTripReminders(nextTrip);
+  };
+  const setTripRemindersEnabled = (enabled: boolean) => {
+    if (!enabled) {
+      change((current) => ({ ...current, tripRemindersEnabled: false }));
+      state.trips.forEach((trip) => rescheduleTripReminders(trip, false));
+      return;
+    }
+    void requestLocalNotificationPermission().then(async (status) => {
+      if (status !== 'granted') {
+        Alert.alert('Trip reminders are off', 'Allow notifications in iPhone Settings to receive packing reminders.');
+        return;
+      }
+      change((current) => ({ ...current, tripRemindersEnabled: true }));
+      if (state.friendActivityNotificationsEnabled || state.tripMemberNotificationsEnabled) {
+        const push = await registerForPushNotifications();
+        if (!push.registered && push.reason && push.reason !== 'Push notifications are turned off for this app.') console.warn('[Notifications] Push registration skipped', push.reason);
+      }
+      state.trips.forEach((trip) => rescheduleTripReminders(trip, true));
+    }).catch((error) => { console.error('[Notifications] Could not request local notification permission', error); Alert.alert('Reminders could not be enabled', 'Try again in a moment.'); });
+  };
+  const setTripReminderPreference = (key: keyof ReminderPreferences, enabled: boolean) => {
+    const preferences = { ...state.tripReminderPreferences, [key]: enabled };
+    change((current) => ({ ...current, tripReminderPreferences: preferences }));
+    if (state.tripRemindersEnabled) state.trips.forEach((trip) => rescheduleTripReminders(trip, true, preferences));
+  };
+  const setPushPreference = (field: 'friend_activity_notifications_enabled' | 'trip_member_notifications_enabled', key: 'friendActivityNotificationsEnabled' | 'tripMemberNotificationsEnabled', enabled: boolean) => {
+    change((current) => ({ ...current, [key]: enabled }));
+    void (async () => {
+      const user = await ensureGuestIdentity().catch(() => null);
+      if (!user || !supabase) return;
+      const { error } = await supabase.from('profiles').update({ [field]: enabled, time_zone: deviceTimeZone() }).eq('id', user.id);
+      if (error) throw error;
+      if (enabled) {
+        const result = await registerForPushNotifications();
+        if (!result.registered) Alert.alert('Notifications are off', result.reason || 'Allow notifications in iPhone Settings to receive friend activity.');
+      }
+    })().catch((error) => console.error('[Notifications] Could not update push preference', error));
+  };
+  const setFriendActivityNotificationsEnabled = (enabled: boolean) => setPushPreference('friend_activity_notifications_enabled', 'friendActivityNotificationsEnabled', enabled);
+  const setTripMemberNotificationsEnabled = (enabled: boolean) => setPushPreference('trip_member_notifications_enabled', 'tripMemberNotificationsEnabled', enabled);
+  const previousTripCount = useRef<number | null>(null);
+  useEffect(() => {
+    if (!ready) return;
+    const count = state.trips.length;
+    if (previousTripCount.current === null) { previousTripCount.current = count; return; }
+    if (previousTripCount.current === 0 && count > 0 && !state.tripRemindersPrompted) {
+      change((current) => ({ ...current, tripRemindersPrompted: true }), false);
+      Alert.alert('Keep packing on track', 'Would you like a local reminder 24 hours before each trip, with any unchecked packing items?', [
+        { text: 'Not now', style: 'cancel' },
+        { text: 'Turn on reminders', onPress: () => setTripRemindersEnabled(true) },
+      ]);
+    }
+    previousTripCount.current = count;
+  }, [ready, state.trips.length, state.tripRemindersPrompted]);
+  const reminderAttempts = useRef(new Set<string>());
+  useEffect(() => {
+    if (!ready || !state.tripRemindersEnabled) return;
+    state.trips.forEach((trip) => {
+      if (trip.startDate && !(trip.reminderNotificationIds?.length) && !reminderAttempts.current.has(trip.id)) {
+        reminderAttempts.current.add(trip.id);
+        rescheduleTripReminders(trip, true);
+      }
+    });
+  }, [ready, state.tripRemindersEnabled, state.trips]);
+  const reminderTimeZone = useRef(deviceTimeZone());
+  useEffect(() => {
+    if (!ready) return;
+    const rescheduleIfTimeZoneChanged = () => {
+      const nextTimeZone = deviceTimeZone();
+      if (nextTimeZone === reminderTimeZone.current) return;
+      reminderTimeZone.current = nextTimeZone;
+      if (state.tripRemindersEnabled) state.trips.forEach((trip) => rescheduleTripReminders(trip, true));
+    };
+    const subscription = AppState.addEventListener('change', (nextState) => { if (nextState === 'active') rescheduleIfTimeZoneChanged(); });
+    rescheduleIfTimeZoneChanged();
+    return () => subscription.remove();
+  }, [ready, state.tripRemindersEnabled, state.trips, state.tripReminderPreferences]);
+  const deleteTrip = (id: string) => {
+    const trip = state.trips.find((item) => item.id === id);
+    if (trip) rescheduleTripReminders(trip, false);
+    change((s) => { const trips = s.trips.filter((item) => item.id !== id); return { ...s, trips, selectedTripId: s.selectedTripId === id ? trips[0]?.id : s.selectedTripId }; });
+  };
   const setMemoryUploadState = (tripId: string, memoryId: string, saveState: MemorySaveState, saveError?: string, persistRemotely = false) => {
     const apply = (current: StoredState) => ({ ...current, trips: current.trips.map((trip) => trip.id === tripId ? {
       ...trip,
@@ -485,10 +608,10 @@ export function TravelProvider({ children }: { children: ReactNode }) {
     },
     setProfileFrame: (profileFrameId) => change((s) => ({ ...s, profileFrameId })), setProfileAccessory: (profileAccessoryId) => change((s) => ({ ...s, profileAccessoryId })),
     setPlan: (plan, planExpiresAt) => { change((s) => ({ ...s, plan, planExpiresAt, premium: plan === 'plus' })); void ensureGuestIdentity().then((user) => user ? syncPlan(user.id, plan, planExpiresAt) : undefined).catch(() => undefined); },
-    setPlusDebugEnabled: (enabled) => change((s) => ({ ...s, plusDebugEnabled: enabled })),
+    setPlusDebugEnabled: (enabled) => change((s) => ({ ...s, plusDebugEnabled: enabled })), setTripRemindersEnabled, setTripReminderPreference, setFriendActivityNotificationsEnabled, setTripMemberNotificationsEnabled,
     setPremium: (premium) => { change((s) => ({ ...s, plan: premium ? 'plus' : 'free', premium })); }, markOnboarded: () => change((s) => ({ ...s, onboarded: true })),
     createTrip: (draft) => { if (!canCreateTrip(state.trips, currentIsPlus)) return ''; const id = uid(); change((s) => { if (!canCreateTrip(s.trips, currentIsPlus)) return s; const trip: Trip = { ...draft, id, createdAt: new Date().toISOString(), destinationTimeZone: resolvedDestinationTimeZone(draft.city, draft.country, draft.destinationTimeZone, s.homeTimeZone), coverImage: stockCoverForCountry(draft.country), members: draft.members.filter(Boolean), activities: [], packing: [], wishes: [], memories: [] }; return { ...s, trips: [trip, ...s.trips], selectedTripId: id }; }); return id; },
-    updateTrip, setTripCompletionState: (id, completionState) => updateTrip(id, { completionState, completedAt: completionState === 'completed' ? new Date().toISOString() : undefined }), deleteTrip: (id) => change((s) => { const trips = s.trips.filter((trip) => trip.id !== id); return { ...s, trips, selectedTripId: s.selectedTripId === id ? trips[0]?.id : s.selectedTripId }; }), addMember: (tripId, name, accountId) => { const trip = state.trips.find((item) => item.id === tripId); if (trip && name.trim()) updateTrip(tripId, { members: trip.members.includes(name.trim()) ? trip.members : [...trip.members, name.trim()], memberAccountIds: accountId ? { ...trip.memberAccountIds, [name.trim()]: accountId } : trip.memberAccountIds }); },
+    updateTrip, setTripCompletionState: (id, completionState) => updateTrip(id, { completionState, completedAt: completionState === 'completed' ? new Date().toISOString() : undefined }), deleteTrip, addMember: (tripId, name, accountId) => { const trip = state.trips.find((item) => item.id === tripId); if (trip && name.trim()) updateTrip(tripId, { members: trip.members.includes(name.trim()) ? trip.members : [...trip.members, name.trim()], memberAccountIds: accountId ? { ...trip.memberAccountIds, [name.trim()]: accountId } : trip.memberAccountIds }); },
     addActivity: (tripId, item) => updateTrip(tripId, { activities: [...(state.trips.find((trip) => trip.id === tripId)?.activities ?? []), { ...item, id: uid() }].sort((a, b) => `${a.date} ${a.startTime}`.localeCompare(`${b.date} ${b.startTime}`)) }), updateActivity: (tripId, activityId, patch) => updateTrip(tripId, { activities: (state.trips.find((trip) => trip.id === tripId)?.activities ?? []).map((item) => item.id === activityId ? { ...item, ...patch } : item) }), removeActivity: (tripId, activityId) => updateTrip(tripId, { activities: (state.trips.find((trip) => trip.id === tripId)?.activities ?? []).filter((item) => item.id !== activityId) }),
     addPacking: (tripId, item) => updateTrip(tripId, { packing: [...(state.trips.find((trip) => trip.id === tripId)?.packing ?? []), { ...item, id: uid(), done: false }] }), togglePacking: (tripId, itemId) => updateTrip(tripId, { packing: (state.trips.find((trip) => trip.id === tripId)?.packing ?? []).map((item) => item.id === itemId ? { ...item, done: !item.done } : item) }), removePacking: (tripId, itemId) => updateTrip(tripId, { packing: (state.trips.find((trip) => trip.id === tripId)?.packing ?? []).filter((item) => item.id !== itemId) }),
     restoreActivity: (tripId, item, index) => change(current => ({ ...current, trips: current.trips.map(trip => trip.id === tripId ? { ...trip, activities: restoreItem(trip.activities, item, index) } : trip) })),

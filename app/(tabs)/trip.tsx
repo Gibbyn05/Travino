@@ -16,7 +16,7 @@ import { destinationToday, tripForecastDayLabel, tripWeatherPlan } from '@/src/t
 import { activitySuggestionsForDestination, packingCategorySuggestions, packingSuggestions, suggestedPackingCategory, wishSuggestions } from '@/src/suggestions';
 import { inviteUrl } from '@/src/invites';
 import { ensureGuestIdentity, supabase } from '@/src/lib/supabase';
-import { remindersForTrip, scheduleTripReminders, sendTripNotification } from '@/src/notifications';
+import { departureReminderForTrip, sendTripNotification } from '@/src/notifications';
 import { formatDate, formatJournalDate, formatTripDates, isGroupTrip } from '@/src/dates';
 import { countryForTimeZone, countryInfoFor, plugCompatibility, plugDescriptions, timeDifferenceForTrip, voltageLabel, PlugType } from '@/src/travel-info';
 import { plugIconSource } from '@/src/plug-icons';
@@ -59,9 +59,10 @@ export default function TripScreen() {
   }, [selectedId, requestedTab, activityIntent, sectionsReady, sectionFor, rememberSection, router]));
   if (!selectedTrip) return <Empty/>;
   if (!sectionsReady) return <View style={[s.page, { justifyContent: 'center' }]}><ActivityIndicator accessibilityLabel="Opening trip" color={colors.blue}/></View>;
-  const invite = () => {
+  const invite = async () => {
     const base = process.env.EXPO_PUBLIC_APP_URL || 'https://travino-git-main-gibbyn05s-projects.vercel.app';
-    const link = inviteUrl(selectedTrip, base);
+    const owner = await ensureGuestIdentity().catch(() => null);
+    const link = inviteUrl(selectedTrip, base, owner?.id);
     return Share.share({ message: `Join ${selectedTrip.title} in Travino:\n${link}` });
   };
   const isOverview = tab === 'Overview';
@@ -83,7 +84,7 @@ export default function TripScreen() {
     {isOverview && <><TripStatus/><TripCompanions onInvite={invite}/></>}
     <View accessibilityRole="tablist" accessibilityLabel="Trip sections" style={s.tripTabs}>{primaryTripTabs.map(item => <Pressable key={item} accessibilityRole="tab" accessibilityLabel={item} accessibilityState={{ selected: primaryTripTab(tab) === item }} aria-selected={primaryTripTab(tab) === item} onPress={() => openTab(item)} style={({ pressed }) => [s.tripTab, { flex: item === 'Overview' ? 1.3 : item === 'Packing' ? 1.15 : .9 }, primaryTripTab(tab) === item && s.activeTab, pressed && s.pressed]}><Text style={[s.tripTabText, primaryTripTab(tab) === item && s.activeText]}>{item}</Text></Pressable>)}</View>
     {extraTripTabs.includes(tab) && <Pressable accessibilityRole="button" accessibilityLabel="Back to More" onPress={() => openTab('More')} style={s.moreBack}><Ionicons name="chevron-back" size={20} color={colors.blue}/><Text style={s.overviewLinkText}>Back to More</Text></Pressable>}
-    {tab === 'More' && <More onOpen={openTab}/>}
+    {tab === 'More' && <More onOpen={openTab} onOpenExpenses={() => router.push({ pathname: '/trip-expenses', params: { tripId: selectedTrip.id } } as never)}/>}
     {tab === 'Overview' && <Overview key={`overview-${selectedTrip.id}`} onNext={(target) => openTab(target === 'add-activity' ? 'Plan' : target, target === 'add-activity')} onOpenPlan={() => openTab('Plan')} onEditDates={() => setDatesOpen(true)} onEditDetails={() => setDetailsOpen(true)} onInvite={invite} onOpenAddFriend={() => setAddFriendOpen(true)}/>}{tab === 'Plan' && <Plan key={`plan-${selectedTrip.id}`} onRemove={removeActivity} onOpenPacking={() => openTab('Packing')} onFirstSaved={revealNextStep} initiallyOpen={startActivity} onOpened={() => setStartActivity(false)}/>}{tab === 'Activities' && <ThingsToDo onOpen={(activity) => { router.push({ pathname: '/activity-browser', params: { activity, city: selectedTrip.city, country: selectedTrip.country } }); }} />}{tab === 'Packing' && <Packing onRemove={removePacking} onOpenPlan={() => openTab('Plan')} onComplete={revealNextStep}/>}{tab === 'Wishlist' && <Wishes/>}{tab === 'Memories' && <Memories/>}
     {detailsOpen && <TripDetailsSheet key={`details-${selectedTrip.id}`} trip={selectedTrip} onClose={() => setDetailsOpen(false)}/>}
     {datesOpen && <TripDatesSheet key={`dates-${selectedTrip.id}`} trip={selectedTrip} onClose={() => setDatesOpen(false)}/>}
@@ -109,13 +110,14 @@ function TripCompanions({ onInvite }: { onInvite: () => void }) {
   </View>;
 }
 
-function More({ onOpen }: { onOpen: (section: string) => void }) {
+function More({ onOpen, onOpenExpenses }: { onOpen: (section: string) => void; onOpenExpenses: () => void }) {
   const choices = [
     { section: 'Activities', label: 'Things to do', icon: 'compass-outline', color: colors.blue, background: colors.blueSoft },
     { section: 'Wishlist', label: 'Wishlist', icon: 'heart-outline', color: colors.purple, background: colors.purpleSoft },
     { section: 'Memories', label: 'Memories', icon: 'images-outline', color: colors.coral, background: '#FFF0E8' },
+    { section: 'Expenses', label: 'Expenses', icon: 'receipt-outline', color: colors.blue, background: colors.blueSoft },
   ];
-  return <Section title="More"><View style={s.moreChoices}>{choices.map(choice => <Pressable key={choice.section} accessibilityRole="button" accessibilityLabel={`Open ${choice.label.toLowerCase()}`} onPress={() => onOpen(choice.section)} style={({ pressed }) => [s.moreChoice, pressed && s.pressed]}>
+  return <Section title="More"><View style={s.moreChoices}>{choices.map(choice => <Pressable key={choice.section} accessibilityRole="button" accessibilityLabel={`Open ${choice.label.toLowerCase()}`} onPress={() => choice.section === 'Expenses' ? onOpenExpenses() : onOpen(choice.section)} style={({ pressed }) => [s.moreChoice, pressed && s.pressed]}>
     <View style={[s.moreIcon, { backgroundColor: choice.background }]}><Ionicons name={choice.icon as any} size={25} color={choice.color}/></View>
     <Text style={s.moreChoiceTitle}>{choice.label}</Text><Ionicons name="chevron-forward" size={21} color={colors.muted}/>
   </Pressable>)}</View></Section>;
@@ -297,24 +299,10 @@ function Overview({ onNext, onOpenPlan, onEditDates, onEditDetails, onInvite, on
 }
 
 function OverviewDetails({ onEditDates, onEditDetails, onInvite, onOpenAddFriend }: { onEditDates: () => void; onEditDetails: () => void; onInvite: () => void; onOpenAddFriend: () => void }) {
-  const { selectedTrip, updateTrip } = useTravel();
+  const { selectedTrip, tripRemindersEnabled, setTripRemindersEnabled } = useTravel();
   const weatherState = useWeather(selectedTrip?.city || '', selectedTrip?.country || '');
   if (!selectedTrip) return null;
-  const remindersEnabled = Boolean(selectedTrip.reminderNotificationIds?.length);
-  const gentleReminders = remindersForTrip(selectedTrip).slice(0, 2);
-  const enableReminders = async () => {
-    try {
-      const result = await scheduleTripReminders(selectedTrip);
-      if (result.status === 'denied') {
-        Alert.alert('Reminders are off', 'You can turn them on later in iPhone Settings.');
-        return;
-      }
-      updateTrip(selectedTrip.id, { reminderNotificationIds: result.ids });
-      Alert.alert(result.reminders.length ? 'Reminders are on' : 'No upcoming reminders', result.reminders.length ? 'Your trip reminders are ready.' : 'Add travel dates or scheduled activities first.');
-    } catch {
-      Alert.alert('Reminders could not be set', 'Try again in a moment.');
-    }
-  };
+  const reminder = departureReminderForTrip(selectedTrip);
   return <View style={s.overviewDetailsContent}>
     <Card style={s.overviewSettings}>
       <Text style={s.overviewActivityMeta}>{formatTripDates(selectedTrip.startDate, selectedTrip.endDate)}</Text>
@@ -333,8 +321,8 @@ function OverviewDetails({ onEditDates, onEditDetails, onInvite, onOpenAddFriend
     <Section title="Reminders">
       <Card style={s.overviewSettings}>
         <Text style={s.overviewActivityMeta}>{remindersEnabled ? 'Reminders are on' : 'Reminders are off'}</Text>
-        {gentleReminders.length > 0 && <View style={s.reminderList}>{gentleReminders.map(reminder => <View style={s.reminderRow} key={`${reminder.title}-${reminder.when.toISOString()}`}><Ionicons name="time-outline" size={17} color={colors.muted}/><Text style={s.overviewActivityMeta}>{reminder.title}</Text></View>)}</View>}
-        {!remindersEnabled && <Pressable accessibilityRole="button" accessibilityLabel="Turn on reminders" onPress={enableReminders} style={s.overviewSettingRow}><Ionicons name="notifications-outline" size={21} color={colors.blue}/><Text style={s.overviewSettingText}>Turn on reminders</Text><Ionicons name="chevron-forward" size={18} color={colors.muted}/></Pressable>}
+        {reminder && <View style={s.reminderList}><View style={s.reminderRow}><Ionicons name="time-outline" size={17} color={colors.muted}/><Text style={s.overviewActivityMeta}>{reminder.title}</Text></View></View>}
+        {!tripRemindersEnabled && <Pressable accessibilityRole="button" accessibilityLabel="Turn on reminders" onPress={() => setTripRemindersEnabled(true)} style={s.overviewSettingRow}><Ionicons name="notifications-outline" size={21} color={colors.blue}/><Text style={s.overviewSettingText}>Turn on reminders</Text><Ionicons name="chevron-forward" size={18} color={colors.muted}/></Pressable>}
       </Card>
     </Section>
   </View>;

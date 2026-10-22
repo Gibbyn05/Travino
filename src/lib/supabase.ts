@@ -11,7 +11,8 @@ export const supabase = url && key ? createClient(url, key, { auth: { storage, p
 /** Creates a scoped anonymous Supabase identity for a guest who joins by invite link. */
 export async function ensureGuestIdentity() {
   if (!supabase) return null;
-  const { data: current } = await supabase.auth.getSession();
+  const { data: current, error: sessionError } = await supabase.auth.getSession();
+  if (sessionError) throw sessionError;
   if (current.session) return current.session.user;
   const { data, error } = await supabase.auth.signInAnonymously();
   if (error) throw error;

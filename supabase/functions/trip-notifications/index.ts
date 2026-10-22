@@ -49,6 +49,7 @@ Deno.serve(async (request) => {
       trip_id: tripId,
       owner_id: actorId,
       member_id: recipientId,
+      trip_title: tripTitle,
       display_name: profile.data?.display_name || 'Friend',
     }, { onConflict: 'trip_id,owner_id,member_id' });
     if (error) return json({ error: error.message }, 500);

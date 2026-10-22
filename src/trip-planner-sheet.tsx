@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { ReactNode, useEffect, useMemo, useRef, useState } from 'react';
-import { Animated, Easing, KeyboardAvoidingView, Modal, PanResponder, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
+import { Animated, Easing, Keyboard, KeyboardAvoidingView, Modal, PanResponder, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import { CapybaraMoment } from '@/src/ui';
 import { colors, fonts } from '@/src/theme';
 import { parseTravelDate } from '@/src/dates';
@@ -47,9 +47,18 @@ export function TripPlannerSheet(props: PlannerProps) {
   const [month, setMonth] = useState(() => monthFor(props.start));
   const [searchingDestination, setSearchingDestination] = useState(false);
   const [destinationQuery, setDestinationQuery] = useState('');
+  const [keyboardHeight, setKeyboardHeight] = useState(0);
   const destinationInput = useRef<TextInput>(null);
   const ready = Boolean(props.title.trim() && props.city.trim() && props.start && props.end);
-  const maximumSheetHeight = Math.max(0, height - insets.top - 12);
+  useEffect(() => {
+    if (Platform.OS === 'web') return;
+    const showEvent = Platform.OS === 'ios' ? 'keyboardWillChangeFrame' : 'keyboardDidShow';
+    const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+    const showSubscription = Keyboard.addListener(showEvent, (event) => setKeyboardHeight(Math.max(0, event.endCoordinates.height)));
+    const hideSubscription = Keyboard.addListener(hideEvent, () => setKeyboardHeight(0));
+    return () => { showSubscription.remove(); hideSubscription.remove(); };
+  }, []);
+  const maximumSheetHeight = Math.max(0, height - insets.top - keyboardHeight - 12);
   const sheetHeight = Math.min(742, maximumSheetHeight);
   const matches = useMemo(() => {
     const query = destinationQuery.trim().toLocaleLowerCase('en-US');
@@ -117,7 +126,7 @@ export function TripPlannerSheet(props: PlannerProps) {
   const pickDestination = (city: string, country: string) => { props.onDestinationChange(city, country); setSearchingDestination(false); };
 
   return <Modal visible={props.visible} transparent animationType="none" onRequestClose={dismiss} statusBarTranslucent>
-    <KeyboardAvoidingView style={s.root} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+    <KeyboardAvoidingView style={s.root} behavior={Platform.OS === 'ios' ? 'padding' : 'height'} keyboardVerticalOffset={0}>
       <Pressable accessibilityRole="button" accessibilityLabel="Dismiss trip planner" onPress={dismiss} style={StyleSheet.absoluteFill}>
         <Animated.View style={[s.dim, { opacity: dimOpacity }]}/>
       </Pressable>
@@ -181,7 +190,7 @@ function asIso(date: Date) { return `${date.getFullYear()}-${String(date.getMont
 function rangeLabel(start: string, end: string) { const first = dateAt(start); const last = dateAt(end); if (!first) return 'Choose your travel dates'; const firstCopy = `${first.getDate()} ${monthNames[first.getMonth()]}`; if (!last) return `${firstCopy}, choose an end date`; return `${firstCopy} to ${last.getDate()} ${monthNames[last.getMonth()]} ${last.getFullYear()}`; }
 
 const s = StyleSheet.create({
-  root: { flex: 1, justifyContent: 'flex-end' }, dim: { flex: 1, backgroundColor: 'rgba(44,31,24,.34)' }, sheet: { width: '100%', backgroundColor: '#FFFDF9', borderTopLeftRadius: 20, borderTopRightRadius: 20, overflow: 'hidden', shadowColor: '#3D2A22', shadowOpacity: .2, shadowRadius: 26, shadowOffset: { width: 0, height: -8 }, elevation: 16 },
+  root: { flex: 1, justifyContent: 'flex-end' }, dim: { flex: 1, backgroundColor: 'rgba(44,31,24,.34)' }, sheet: { width: '100%', minHeight: 0, flexShrink: 1, backgroundColor: '#FFFDF9', borderTopLeftRadius: 20, borderTopRightRadius: 20, overflow: 'hidden', shadowColor: '#3D2A22', shadowOpacity: .2, shadowRadius: 26, shadowOffset: { width: 0, height: -8 }, elevation: 16 },
   handleArea: { height: 20, alignItems: 'center', justifyContent: 'center' }, handle: { height: 4, width: 38, borderRadius: 2, backgroundColor: '#D8D0C6' }, header: { height: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16 }, closeButton: { height: 40, width: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center', backgroundColor: '#F5F1EB' }, headerTitle: { color: colors.text, fontFamily: fonts.heading, fontSize: 18 },
   scroll: { flex: 1 }, content: { padding: 12, paddingTop: 4, paddingBottom: 16 }, calendar: { padding: 12, backgroundColor: '#FFFFFF', borderRadius: 18, shadowColor: '#765D4A', shadowOpacity: .06, shadowRadius: 10, shadowOffset: { width: 0, height: 3 }, elevation: 1 }, monthHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }, monthButton: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center', backgroundColor: '#F7F3ED' }, monthTitle: { color: colors.text, fontFamily: fonts.heading, fontSize: 15 }, week: { flexDirection: 'row' }, weekday: { width: '14.2857%', textAlign: 'center', color: '#A29A90', fontSize: 9, fontWeight: '700', marginBottom: 4 }, days: { flexDirection: 'row', flexWrap: 'wrap' }, dayCell: { width: '14.2857%', height: 30, alignItems: 'center', justifyContent: 'center' }, dayPill: { width: 28, height: 28, borderRadius: 14, alignItems: 'center', justifyContent: 'center' }, dayNumber: { color: colors.text, fontSize: 12, fontWeight: '500' }, dayMuted: { color: '#C9C1B7' }, daySelected: { color: '#FFFFFF', fontWeight: '800' }, rangeLabel: { color: '#716C64', fontSize: 12, textAlign: 'center', marginTop: 8, marginBottom: 12 },
   label: { color: '#7B756E', fontSize: 11, fontWeight: '700', marginBottom: 6, marginLeft: 3 }, field: { height: 50, borderRadius: 12, backgroundColor: '#F5F1EB', color: colors.text, paddingHorizontal: 14, fontSize: 15, marginBottom: 12 }, destinationField: { height: 52, borderRadius: 12, backgroundColor: '#F5F1EB', paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 12 }, destinationText: { flex: 1, color: colors.text, fontSize: 15 }, placeholder: { color: '#A29A90' }, colorRow: { flexDirection: 'row', gap: 12, marginBottom: 12, paddingHorizontal: 2 }, colorDot: { width: 30, height: 30, borderRadius: 15, alignItems: 'center', justifyContent: 'center' }, colorSelected: { borderWidth: 3, borderColor: '#FFFFFF', shadowColor: '#503C2F', shadowOpacity: .22, shadowRadius: 5, shadowOffset: { width: 0, height: 2 }, elevation: 2 }, iconRow: { gap: 9, paddingBottom: 12 }, iconChoice: { width: 46, height: 46, borderRadius: 14, backgroundColor: '#F5F1EB', borderWidth: 1, borderColor: 'transparent', alignItems: 'center', justifyContent: 'center' }, inspiration: { minHeight: 56, borderRadius: 14, paddingHorizontal: 14, backgroundColor: '#F4EEFF', flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 4 }, inspirationLabel: { color: colors.purple, fontSize: 9, fontWeight: '800', letterSpacing: 1 }, inspirationText: { color: colors.text, fontSize: 13, fontWeight: '600', marginTop: 3 }, bottomBar: { paddingHorizontal: 16, paddingTop: 10, borderTopWidth: 1, borderTopColor: '#EEE7DE', backgroundColor: '#FFFDF9' }, primary: { height: 54, borderRadius: 16, paddingHorizontal: 18, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, backgroundColor: colors.blue, shadowColor: colors.blue, shadowOpacity: .18, shadowRadius: 10, shadowOffset: { width: 0, height: 5 }, elevation: 2 }, primaryDisabled: { backgroundColor: '#E8E4DE', shadowOpacity: 0 }, primaryText: { color: '#FFFFFF', fontSize: 15, fontWeight: '700' }, primaryTextDisabled: { color: '#9E9A94' },

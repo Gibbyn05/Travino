@@ -9,7 +9,12 @@
     "plugins": [
       "expo-router",
       "expo-dev-client",
-      "expo-notifications",
+      [
+        "expo-notifications",
+        {
+          "color": "#1670EF"
+        }
+      ],
       [
         "expo-image-picker",
         {
