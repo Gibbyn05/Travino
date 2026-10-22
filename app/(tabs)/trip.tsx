@@ -6,6 +6,8 @@ import { ActivityIndicator, Alert, Image, Pressable, ScrollView, Share, StyleShe
 import { AutocompleteField, DateField, Field, Sheet } from '@/src/forms';
 import { Avatar, Card, DestinationCover, EmptyMoment, PageTitle, PrimaryButton, Section } from '@/src/ui';
 import { colors, fonts } from '@/src/theme';
+
+const TRIP_EMPTY_ILLUSTRATION = require('@/assets/images/travino-capybara-trip.png');
 import { TripDatesSheet } from '@/src/trip-dates-sheet';
 import { TripDetailsSheet } from '@/src/trip-details-sheet';
 import { useTravel, WishReaction } from '@/src/store';
@@ -165,7 +167,7 @@ function AddTripFriendSheet({ visible, onClose, tripId, tripTitle, existingNames
     </Pressable>) : <Text style={s.copy}>No new friends to add yet. Connect first from Profile → Friends.</Text>}
   </Sheet>;
 }
-function Empty() { const router = useRouter(); return <View style={s.empty}><EmptyMoment title="Your next trip starts here" copy="Pick a place and Travino will keep the plans, lists and memories close." actionTitle="Plan a trip" icon="add" onPress={() => router.push('/new-trip' as never)}/></View>; }
+function Empty() { const router = useRouter(); return <View style={s.empty}><EmptyMoment illustration={TRIP_EMPTY_ILLUSTRATION} title="Your next trip starts here" copy="Pick a place and Travino will keep the plans, lists and memories close." actionTitle="Plan a trip" icon="add" onPress={() => router.push('/new-trip' as never)}/></View>; }
 function useWeather(city: string, country: string) {
   const [weather, setWeather] = useState<Weather | null>(null);
   const [error, setError] = useState(false);

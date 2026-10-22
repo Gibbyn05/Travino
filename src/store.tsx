@@ -39,7 +39,7 @@ const memoryObjectPath = (memory: Memory, userId: string) => {
 const memoryThumbnailPath = (memory: Memory, userId: string) => `${userId}/${memory.id.replace(/[^a-z0-9_-]/gi, '_')}-thumb.jpg`;
 const profileAvatarPath = (userId: string) => `${userId}/avatar-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.jpg`;
 const defaultHomeTimeZone = deviceTimeZone();
-const initial: StoredState = { profileName: '', homeTimeZone: defaultHomeTimeZone, homeCountry: countryForTimeZone(defaultHomeTimeZone), premium: false, plan: 'free', plusDebugEnabled: false, memoryBooksPublicByDefault: false, trips: [], onboarded: true };
+const initial: StoredState = { profileName: '', homeTimeZone: defaultHomeTimeZone, homeCountry: countryForTimeZone(defaultHomeTimeZone), premium: false, plan: 'free', plusDebugEnabled: false, memoryBooksPublicByDefault: false, trips: [], onboarded: false };
 const timeZoneFieldsNeedMigration = (raw: unknown, hydrated: StoredState) => {
   if (!raw || typeof raw !== 'object') return false;
   const saved = raw as Partial<StoredState>;
@@ -55,6 +55,9 @@ const stateFrom = (value: unknown): StoredState | null => {
   return {
     ...initial,
     ...state,
+    // Older builds defaulted onboarding to true. A profile name is the
+    // minimum durable signal that onboarding was actually completed.
+    onboarded: Boolean(state.onboarded && state.profileName?.trim()),
     plan,
     premium: plan === 'plus',
     plusDebugEnabled: Boolean(state.plusDebugEnabled),
@@ -134,19 +137,11 @@ type ProfilePhotoUpload = { publicUrl: string; path: string };
 async function saveProfileAvatarUrl(userId: string, publicUrl: string, displayName: string) {
   const client = supabase;
   if (!client) return;
-  const updateAvatar = () => client.from('profiles').update({ avatar_url: publicUrl }).eq('id', userId).select('avatar_url').maybeSingle();
-  let { data, error } = await updateAvatar();
-  if (error) throw error;
-  if (data?.avatar_url) return;
-
-  // An anonymous account can have Storage access before it has a profile row.
-  // Create that row through the app's guarded RPC, then require a real update
-  // result so a zero-row RLS update cannot look like a successful save.
   const { error: ensureError } = await client.rpc('ensure_my_profile', { p_display_name: displayName.trim() || 'Traveler' });
   if (ensureError) throw ensureError;
-  ({ data, error } = await updateAvatar());
+  const { data, error } = await client.from('profiles').update({ avatar_url: publicUrl }).eq('id', userId).select('id, avatar_url').maybeSingle();
   if (error) throw error;
-  if (!data?.avatar_url) throw new Error('Could not save the profile photo');
+  if (!data?.id || data.avatar_url !== publicUrl) throw new Error('Profile avatar URL was not saved');
 }
 
 async function uploadProfilePhoto(uri: string, userId: string, displayName: string): Promise<ProfilePhotoUpload> {
@@ -160,7 +155,10 @@ async function uploadProfilePhoto(uri: string, userId: string, displayName: stri
   if (uploadError) throw uploadError;
   const { data } = supabase.storage.from('profile-avatars').getPublicUrl(path);
   const publicUrl = data.publicUrl;
+  if (!publicUrl) throw new Error('Storage did not return a public profile photo URL');
+  console.info('[Profile photo] Uploaded avatar', { path, publicUrl });
   await saveProfileAvatarUrl(userId, publicUrl, displayName);
+  console.info('[Profile photo] Saved avatar URL to profile', { userId, publicUrl });
   return { publicUrl, path };
 }
 
@@ -189,6 +187,7 @@ function enqueueProfilePhotoUpload(
         }
       }
     } catch (error) {
+      console.error('[Profile photo] Upload or profile update failed', error);
       onState('retry', undefined, error instanceof Error ? error.message : 'Could not save just now');
     }
   });
@@ -239,11 +238,15 @@ async function syncPlan(userId: string, plan: TravinoPlan, planExpiresAt?: strin
   await supabase.from('profiles').update({ plan, plan_expires_at: planExpiresAt ?? null }).eq('id', userId);
 }
 
-async function fetchProfileRecord(client: NonNullable<typeof supabase>, userId: string): Promise<{ avatar_url?: string | null; plan?: TravinoPlan; plan_expires_at?: string | null } | null> {
-  const current = await client.from('profiles').select('avatar_url, plan, plan_expires_at').eq('id', userId).maybeSingle();
+async function fetchProfileRecord(client: NonNullable<typeof supabase>, userId: string): Promise<{ id: string; avatar_url?: string | null; plan?: TravinoPlan; plan_expires_at?: string | null } | null | undefined> {
+  const current = await client.from('profiles').select('id, avatar_url, plan, plan_expires_at').eq('id', userId).maybeSingle();
   if (!current.error) return current.data;
   // Keep existing users working while the entitlement migration is rolling out.
-  const legacy = await client.from('profiles').select('avatar_url').eq('id', userId).maybeSingle();
+  const legacy = await client.from('profiles').select('id, avatar_url').eq('id', userId).maybeSingle();
+  if (legacy.error) {
+    console.error('[Travel] Could not read profile record', legacy.error);
+    return undefined;
+  }
   return legacy.data;
 }
 
@@ -284,7 +287,72 @@ export function TravelProvider({ children }: { children: ReactNode }) {
   const remoteWrites = useRef(Promise.resolve());
   const resumedMemoryUploads = useRef(new Set<string>());
   const resumedProfilePhotoUpload = useRef(false);
-  useEffect(() => { let active = true; const load = async () => { let next = initial; let local: StoredState | null = null; let client = supabase; let remoteUser: { id: string } | null = null; let migrateRemote = false; try { const raw = await storage.getItem(key) || await storage.getItem(legacyKey); local = raw ? stateFrom(JSON.parse(raw)) : null; if (local) next = local; } catch { /* Start with an empty state if the local cache is unreadable. */ } try { if (client) { const user = await ensureGuestIdentity().catch(() => null); if (user) { remoteUser = user; const [{ data }, remoteProfile] = await Promise.all([client.from('travel_states').select('payload').eq('user_id', user.id).maybeSingle(), fetchProfileRecord(client, user.id)]); const remote = stateFrom(data?.payload); if (remote) { next = remote; migrateRemote = timeZoneFieldsNeedMigration(data?.payload, remote); } else await client.from('travel_states').upsert({ user_id: user.id, payload: next, updated_at: new Date().toISOString() }); if (remoteProfile?.avatar_url) next = { ...next, profilePhoto: remoteProfile.avatar_url, profilePhotoState: 'saved' }; if (remoteProfile?.plan === 'plus' || remoteProfile?.plan === 'free') next = { ...next, plan: remoteProfile.plan, premium: remoteProfile.plan === 'plus', planExpiresAt: remoteProfile.plan_expires_at ?? undefined }; } } } catch { /* The local state remains usable if the database is temporarily unavailable. */ } if (local?.pendingProfilePhoto && (local.profilePhotoState === 'saving' || local.profilePhotoState === 'retry')) next = { ...next, pendingProfilePhoto: local.pendingProfilePhoto, profilePhotoState: local.profilePhotoState, profilePhotoError: local.profilePhotoError }; if (active) { setState(next); await storage.setItem(key, JSON.stringify(next)).catch(() => undefined); if (migrateRemote && client && remoteUser) await client.from('travel_states').upsert({ user_id: remoteUser.id, payload: next, updated_at: new Date().toISOString() }); setReady(true); } }; load().catch(() => { if (active) setReady(true); }); return () => { active = false; }; }, []);
+  useEffect(() => {
+    let active = true;
+    const load = async () => {
+      let next = initial;
+      let local: StoredState | null = null;
+      const client = supabase;
+      let remoteUser: { id: string } | null = null;
+      let migrateRemote = false;
+
+      try {
+        const raw = await storage.getItem(key) || await storage.getItem(legacyKey);
+        local = raw ? stateFrom(JSON.parse(raw)) : null;
+        if (local) next = local;
+      } catch (error) {
+        console.error('[Travel] Could not read local state', error);
+      }
+
+      try {
+        if (client) {
+          const user = await ensureGuestIdentity().catch((error) => {
+            console.error('[Travel] Could not establish Supabase session', error);
+            return null;
+          });
+          if (user) {
+            remoteUser = user;
+            const [{ data }, remoteProfile] = await Promise.all([
+              client.from('travel_states').select('payload').eq('user_id', user.id).maybeSingle(),
+              fetchProfileRecord(client, user.id),
+            ]);
+            const remote = stateFrom(data?.payload);
+            if (remote) {
+              next = remote;
+              migrateRemote = timeZoneFieldsNeedMigration(data?.payload, remote);
+            } else {
+              await client.from('travel_states').upsert({ user_id: user.id, payload: next, updated_at: new Date().toISOString() });
+            }
+
+            // A missing profile must be recreated, but it must not count as
+            // completed onboarding. This keeps recovery on the welcome flow.
+            if (remoteProfile === null) {
+              const { error: ensureProfileError } = await client.rpc('ensure_my_profile', { p_display_name: next.profileName || 'Traveler' });
+              if (ensureProfileError) console.error('[Travel] Could not recreate missing profile', ensureProfileError);
+              next = { ...next, onboarded: false };
+            }
+            if (remoteProfile?.avatar_url) next = { ...next, profilePhoto: remoteProfile.avatar_url, profilePhotoState: 'saved' };
+            if (remoteProfile?.plan === 'plus' || remoteProfile?.plan === 'free') next = { ...next, plan: remoteProfile.plan, premium: remoteProfile.plan === 'plus', planExpiresAt: remoteProfile.plan_expires_at ?? undefined };
+          }
+        }
+      } catch (error) {
+        console.error('[Travel] Could not hydrate remote state', error);
+      }
+
+      if (local?.pendingProfilePhoto && (local.profilePhotoState === 'saving' || local.profilePhotoState === 'retry')) next = { ...next, pendingProfilePhoto: local.pendingProfilePhoto, profilePhotoState: local.profilePhotoState, profilePhotoError: local.profilePhotoError };
+      if (active) {
+        setState(next);
+        await storage.setItem(key, JSON.stringify(next)).catch(() => undefined);
+        if (migrateRemote && client && remoteUser) await client.from('travel_states').upsert({ user_id: remoteUser.id, payload: next, updated_at: new Date().toISOString() });
+        setReady(true);
+      }
+    };
+    load().catch((error) => {
+      console.error('[Travel] Startup hydration failed', error);
+      if (active) setReady(true);
+    });
+    return () => { active = false; };
+  }, []);
   const persistRemote = (next: StoredState) => { const client = supabase; if (!client || !ready) return; remoteWrites.current = remoteWrites.current.catch(() => undefined).then(async () => { const user = await ensureGuestIdentity(); if (!user) return; const { error } = await client.from('travel_states').upsert({ user_id: user.id, payload: next, updated_at: new Date().toISOString() }); if (error) throw error; }).catch(() => undefined); };
   useEffect(() => {
     if (!ready || !supabase) return;

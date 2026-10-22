@@ -325,17 +325,16 @@ export default function ProfileScreen() {
           </View>
         </ListRow>
         <View style={s.rowDivider}/>
-        <Text style={s.settingsGroupLabel}>App</Text>
-        <ListRow icon="flask-outline" tint={colors.purpleSoft} iconColor={colors.purple} title="Pro debug access" copy={plusDebugEnabled ? 'Pro is on for local testing.' : 'Free limits are active.'}>
-          <Pressable accessibilityRole="switch" accessibilityLabel="Toggle Pro debug access" accessibilityState={{ checked: plusDebugEnabled }} onPress={() => setPlusDebugEnabled(!plusDebugEnabled)} style={[s.debugToggle, plusDebugEnabled && s.debugToggleActive]}><Text style={[s.debugToggleText, plusDebugEnabled && s.debugToggleTextActive]}>{plusDebugEnabled ? 'Pro on' : 'Free'}</Text></Pressable>
-        </ListRow>
-        <View style={s.rowDivider}/>
-        <ListRow icon="eye-outline" title="Preview onboarding" copy="Review the welcome flow without changing your profile or trips." onPress={() => router.push({ pathname: '/onboarding', params: { preview: '1', source: 'settings' } } as any)}/>
-        <View style={s.rowDivider}/>
-        <ListRow icon="sparkles-outline" title="View paywall" copy="See Travino Pro plans and benefits." onPress={() => router.push({ pathname: '/premium', params: { after: 'tabs', reason: 'profile' } } as never)}/>
-        <View style={s.rowDivider}/>
-        <Text style={s.settingsGroupLabel}>Travino</Text>
-        <ListRow icon="sparkles-outline" tint={colors.purpleSoft} iconColor={colors.purple} title="Travino is growing gently" copy="Everything here is open while we keep shaping the first version for travellers."/>
+        {__DEV__ && <>
+          <Text style={s.settingsGroupLabel}>App</Text>
+          <ListRow icon="flask-outline" tint={colors.purpleSoft} iconColor={colors.purple} title="Pro debug access" copy={plusDebugEnabled ? 'Pro is on for local testing.' : 'Free limits are active.'}>
+            <Pressable accessibilityRole="switch" accessibilityLabel="Toggle Pro debug access" accessibilityState={{ checked: plusDebugEnabled }} onPress={() => setPlusDebugEnabled(!plusDebugEnabled)} style={[s.debugToggle, plusDebugEnabled && s.debugToggleActive]}><Text style={[s.debugToggleText, plusDebugEnabled && s.debugToggleTextActive]}>{plusDebugEnabled ? 'Pro on' : 'Free'}</Text></Pressable>
+          </ListRow>
+          <View style={s.rowDivider}/>
+          <ListRow icon="eye-outline" title="Preview onboarding" copy="Review the welcome flow without changing your profile or trips." onPress={() => router.push({ pathname: '/onboarding', params: { preview: '1', source: 'settings' } } as any)}/>
+          <View style={s.rowDivider}/>
+          <ListRow icon="sparkles-outline" title="View paywall" copy="See Travino Pro plans and benefits." onPress={() => router.push({ pathname: '/premium', params: { after: 'tabs', reason: 'profile' } } as never)}/>
+        </>}
       </Card>
     </View>
 
@@ -372,10 +371,10 @@ function levelProgressWidth(completedTrips: number, level: number) {
 
 const s = StyleSheet.create({
   page: { flex: 1, backgroundColor: colors.background }, content: { paddingBottom: 50 },
-  headerArt: { height: 264, overflow: 'hidden', position: 'relative', justifyContent: 'flex-end', paddingHorizontal: 24, paddingBottom: 82 },
+  headerArt: { height: 264, overflow: 'hidden', position: 'relative', justifyContent: 'flex-end', paddingHorizontal: 24, paddingBottom: 82, backgroundColor: colors.blue },
   blueBlob: { position: 'absolute', width: 330, height: 245, borderRadius: 150, backgroundColor: colors.blue, left: -84, top: -102, transform: [{ rotate: '-12deg' }] },
   warmBlob: { position: 'absolute', width: 285, height: 210, borderRadius: 150, backgroundColor: '#F3C27B', right: -96, top: -73, transform: [{ rotate: '19deg' }] },
-  headerEyebrow: { color: '#EAF4FF', fontSize: 14, fontWeight: '700', letterSpacing: .2 }, headerTitle: { color: '#FFFFFF', fontFamily: fonts.heading, fontSize: 38, lineHeight: 45, fontWeight: '800', letterSpacing: -.7 },
+  headerEyebrow: { zIndex: 1, color: '#EAF4FF', fontSize: 14, fontWeight: '700', letterSpacing: .2 }, headerTitle: { zIndex: 1, color: '#FFFFFF', fontFamily: fonts.heading, fontSize: 38, lineHeight: 45, fontWeight: '800', letterSpacing: -.7 },
   profileHero: { alignItems: 'center', marginTop: -58, paddingHorizontal: 24 }, avatarPress: { zIndex: 2 },
   levelFrame: { width: 126, height: 126, borderRadius: 63, borderWidth: 6, alignItems: 'center', justifyContent: 'center', backgroundColor: '#FFFDF9', shadowOpacity: .25, shadowRadius: 13, shadowOffset: { width: 0, height: 7 }, elevation: 4 },
   levelFrameInner: { width: 108, height: 108, borderRadius: 54, borderWidth: 3, padding: 4, backgroundColor: '#FFFFFF' }, avatar: { flex: 1, overflow: 'hidden', borderRadius: 49, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.blueBright }, avatarPhoto: { width: '100%', height: '100%', resizeMode: 'cover' }, initialContainer: { width: '100%', height: '100%', alignItems: 'center', justifyContent: 'center' }, initial: { color: '#FFFFFF', fontFamily: fonts.heading, fontSize: 43, lineHeight: 48, fontWeight: '800', includeFontPadding: false, textAlign: 'center' }, accessoryBadge: { position: 'absolute', width: 27, height: 27, borderRadius: 14, right: 4, top: 4, alignItems: 'center', justifyContent: 'center', backgroundColor: '#FFE6A8', borderWidth: 2, borderColor: '#FFFFFF' },
