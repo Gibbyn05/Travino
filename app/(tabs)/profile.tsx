@@ -108,8 +108,9 @@ function ProfilePhotoCropper({ asset, onCancel, onDone }: { asset: ImagePicker.I
         { resize: { width: 800, height: 800 } },
       ], { compress: 0.8, format: ImageManipulator.SaveFormat.JPEG });
       await onDone(result.uri);
-    } catch {
-      Alert.alert('Could not prepare photo', 'Please choose the photo again.');
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      Alert.alert('Could not prepare photo', message || 'Please choose the photo again.');
       setSaving(false);
     }
   };
@@ -155,6 +156,7 @@ export default function ProfileScreen() {
   const [name, setName] = useState(profileName);
   const [bio, setBio] = useState(profileBio);
   const [cropAsset, setCropAsset] = useState<ImagePicker.ImagePickerAsset | null>(null);
+  const [localPhotoPreview, setLocalPhotoPreview] = useState<string | undefined>(undefined);
   const previousLevel = useRef<number | null>(null);
   const celebrationOpacity = useRef(new Animated.Value(0)).current;
   const memoryCount = trips.reduce((total, trip) => total + trip.memories.length, 0);
@@ -162,7 +164,7 @@ export default function ProfileScreen() {
   const travelLevel = useMemo(() => levelForCompletedTrips(completedTrips), [completedTrips]);
   const selectedFrame = useMemo(() => isPlus ? frameForProfile(travelLevel.level, profileFrameId) : PROFILE_FRAMES[0], [isPlus, profileFrameId, travelLevel.level]);
   const selectedAccessory = useMemo(() => isPlus ? TRAVELLER_ACCESSORIES.find((item) => item.id === profileAccessoryId) : undefined, [isPlus, profileAccessoryId]);
-  const displayedProfilePhoto = pendingProfilePhoto ?? profilePhoto;
+  const displayedProfilePhoto = localPhotoPreview ?? pendingProfilePhoto ?? profilePhoto;
   const hasGoldAccents = travelLevel.level >= 9;
   const { countriesVisited, daysAway } = useMemo(() => {
     const localToday = new Date();
@@ -242,21 +244,30 @@ export default function ProfileScreen() {
     ]);
   };
   const chooseProfilePhoto = async (source: 'camera' | 'library') => {
-    const permission = source === 'camera' ? await ImagePicker.requestCameraPermissionsAsync() : await ImagePicker.requestMediaLibraryPermissionsAsync();
-    if (!permission.granted) { showPermissionHelp(source === 'camera' ? 'camera' : 'photos'); return; }
     try {
+      const permission = source === 'camera' ? await ImagePicker.requestCameraPermissionsAsync() : await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!permission.granted) { showPermissionHelp(source === 'camera' ? 'camera' : 'photos'); return; }
       const result = source === 'camera'
         ? await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 1, cameraType: ImagePicker.CameraType.front })
         : await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 1, allowsMultipleSelection: false });
-      if (!result.canceled && result.assets[0]) setCropAsset(result.assets[0]);
-    } catch {
-      Alert.alert('Could not open camera', 'Please try again, or choose a photo from your library.');
+      if (result.canceled) return;
+      const asset = result.assets?.[0];
+      if (!asset?.uri) throw new Error('Image picker returned no asset URI');
+      setLocalPhotoPreview(asset.uri);
+      setCropAsset(asset);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      Alert.alert('Could not choose photo', message || 'Please try again, or choose a photo from your library.');
     }
   };
   const openPhotoActions = () => {
-    const takePhoto = () => { void chooseProfilePhoto('camera'); };
-    const chooseLibrary = () => { void chooseProfilePhoto('library'); };
-    const removePhoto = () => { void setProfilePhoto(undefined); };
+    const launchAfterSheetCloses = (source: 'camera' | 'library') => {
+      setOpen(false);
+      setTimeout(() => { void chooseProfilePhoto(source); }, 350);
+    };
+    const takePhoto = () => launchAfterSheetCloses('camera');
+    const chooseLibrary = () => launchAfterSheetCloses('library');
+    const removePhoto = () => { setLocalPhotoPreview(undefined); void setProfilePhoto(undefined); };
     if (Platform.OS === 'ios') {
       const options = ['Take photo', 'Choose from library', ...(displayedProfilePhoto ? ['Remove photo'] : []), 'Cancel'];
       ActionSheetIOS.showActionSheetWithOptions({ options, cancelButtonIndex: options.length - 1, destructiveButtonIndex: displayedProfilePhoto ? 2 : undefined, title: 'Profile picture', message: 'Choose a photo that helps your friends recognise you.' }, (index) => {
@@ -388,7 +399,7 @@ export default function ProfileScreen() {
       </View>
       <Field value={name} onChangeText={setName} placeholder="Your name"/><Field value={bio} onChangeText={setBio} placeholder="A little about you" multiline/><Text style={s.profileHint}>Your name and introduction help accepted friends recognize you when you share a memory book.</Text><PrimaryButton title="Save profile" icon="checkmark" onPress={save} disabled={!name.trim()}/>
     </Sheet>
-    <ProfilePhotoCropper asset={cropAsset} onCancel={() => setCropAsset(null)} onDone={async (uri) => { await setProfilePhoto(uri); setCropAsset(null); }}/>
+    <ProfilePhotoCropper asset={cropAsset} onCancel={() => { setCropAsset(null); setLocalPhotoPreview(undefined); }} onDone={async (uri) => { await setProfilePhoto(uri); setLocalPhotoPreview(undefined); setCropAsset(null); }}/>
     <Sheet visible={levelsOpen} title="Travel levels" onClose={() => setLevelsOpen(false)}>
       <Text style={s.levelSheetIntro}>Trips count when they have a plan and at least one memory.</Text>
       <Text style={s.levelSheetRule}>They also need a destination, at least two days, and cannot overlap an older qualifying trip.</Text>

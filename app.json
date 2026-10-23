@@ -18,7 +18,8 @@
       [
         "expo-image-picker",
         {
-          "photosPermission": "Travino bruker bilder du velger til minnene dine."
+          "photosPermission": "Travino bruker bilder du velger til minnene dine.",
+          "cameraPermission": "Travino bruker kameraet bare når du tar et profilbilde."
         }
       ]
     ],
