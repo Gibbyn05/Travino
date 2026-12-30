@@ -43,17 +43,15 @@ Deno.serve(async (request) => {
   if (friendshipError) return json({ error: friendshipError.message }, 500);
   if (!friendship) return json({ error: 'Notifications can only be sent to an accepted friend.' }, 403);
 
+  let targetedInviteId: string | undefined;
   if (event === 'member_added') {
-    const profile = await admin.from('profiles').select('display_name').eq('id', recipientId).maybeSingle();
-    if (profile.error) return json({ error: profile.error.message }, 500);
-    const { error } = await admin.from('travel_trip_memberships').upsert({
-      trip_id: tripId,
-      owner_id: actorId,
-      member_id: recipientId,
-      trip_title: tripTitle,
-      display_name: profile.data?.display_name || 'Friend',
-    }, { onConflict: 'trip_id,owner_id,member_id' });
-    if (error) return json({ error: error.message }, 500);
+    const { data: invite, error: inviteError } = await authClient.rpc('create_shared_trip_member_invite', {
+      p_trip_id: tripId,
+      p_invitee_id: recipientId,
+    });
+    if (inviteError) return json({ error: inviteError.message }, 403);
+    targetedInviteId = typeof invite?.id === 'string' ? invite.id : undefined;
+    if (invite?.deduplicated) return json({ ok: true, pushSent: false, reason: 'pending_invite_exists', inviteId: invite.id });
   } else {
     const { data: membership, error } = await admin.from('travel_trip_memberships').select('trip_id')
       .eq('trip_id', tripId).eq('owner_id', actorId).eq('member_id', recipientId).maybeSingle();
@@ -111,11 +109,19 @@ Deno.serve(async (request) => {
   const tokens = (devices || []).map((device) => device.expo_push_token as string);
   if (!tokens.length) return json({ ok: true, pushSent: false, reason: 'no_registered_device' });
 
-  const title = event === 'member_added' ? 'A new trip together' : 'Something to pack';
+  const actorProfile = await admin.from('profiles').select('display_name').eq('id', actorId).maybeSingle();
+  if (actorProfile?.error) return json({ error: actorProfile.error.message }, 500);
+  const canonicalTrip = event === 'member_added'
+    ? await admin.from('shared_trips').select('title').eq('id', tripId).maybeSingle()
+    : null;
+  if (canonicalTrip?.error) return json({ error: canonicalTrip.error.message }, 500);
+  const resolvedTripTitle = canonicalTrip?.data?.title || tripTitle;
+  const actorName = actorProfile?.data?.display_name || 'A friend';
+  const title = event === 'member_added' ? 'Trip invitation' : 'Something to pack';
   const message = event === 'member_added'
-    ? `You have been added to ${tripTitle}.`
-    : `You have been assigned ${itemTitle} for ${tripTitle}.`;
-  const messages = tokens.map((to) => ({ to, title, body: message, sound: 'default', data: { tripId, event } }));
+    ? `${actorName} invited you to ${resolvedTripTitle}`
+    : `${actorName} gave you the task of packing ${itemTitle}.`;
+  const messages = tokens.map((to) => ({ to, title, body: message, sound: 'default', categoryId: event === 'member_added' ? 'trip-invite' : undefined, data: { tripId, event, inviteId: targetedInviteId, tripTitle: resolvedTripTitle } }));
   let pushSent = false;
   try {
     const response = await fetch('https://exp.host/--/api/v2/push/send', {
