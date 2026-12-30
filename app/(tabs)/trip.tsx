@@ -10,7 +10,7 @@ import { colors, fonts } from '@/src/theme';
 
 import { TripDatesSheet } from '@/src/trip-dates-sheet';
 import { TripDetailsErrorBoundary, TripDetailsSheet } from '@/src/trip-details-sheet';
-import { useTravel, WishReaction } from '@/src/store';
+import { type Trip, useTravel, type WishReaction } from '@/src/store';
 import { fetchWeather, Weather } from '@/src/weather';
 import { destinationToday, tripForecastDayLabel, tripWeatherPlan } from '@/src/trip-weather';
 import { activitySuggestionsForDestination, packingCategorySuggestions, packingSuggestions, suggestedPackingCategory, wishSuggestions } from '@/src/suggestions';
@@ -136,7 +136,7 @@ export default function TripScreen() {
       </TripDetailsErrorBoundary>
     )}
     {datesOpen && <TripDatesSheet key={`dates-${selectedTrip.id}`} trip={selectedTrip} onClose={() => setDatesOpen(false)}/>}
-    <AddTripFriendSheet visible={addFriendOpen} onClose={() => setAddFriendOpen(false)} tripId={selectedTrip.id} tripTitle={selectedTrip.title} existingNames={memberDisplayNames(selectedTrip.members)}/>
+    <AddTripFriendSheet visible={addFriendOpen} onClose={() => setAddFriendOpen(false)} trip={selectedTrip} existingNames={memberDisplayNames(selectedTrip.members)}/>
   </ScrollView><UndoNotice notice={notice} onUndo={undo}/></SafeAreaView>;
 }
 
@@ -184,8 +184,8 @@ function More({ onOpen, onOpenExpenses }: { onOpen: (section: string) => void; o
   </Pressable>)}</View>;
 }
 
-function AddTripFriendSheet({ visible, onClose, tripId, tripTitle, existingNames }: { visible: boolean; onClose: () => void; tripId: string; tripTitle: string; existingNames: string[] }) {
-  const { addMember } = useTravel();
+function AddTripFriendSheet({ visible, onClose, trip, existingNames }: { visible: boolean; onClose: () => void; trip: Trip; existingNames: string[] }) {
+  const { profileName, profilePhoto, updateTrip } = useTravel();
   const [friends, setFriends] = useState<TripFriend[]>([]);
   const [loading, setLoading] = useState(false);
   const [addingId, setAddingId] = useState('');
@@ -210,21 +210,27 @@ function AddTripFriendSheet({ visible, onClose, tripId, tripTitle, existingNames
   const add = async (friend: TripFriend) => {
     setAddingId(friend.profile_id);
     try {
-      const result = await sendTripNotification({ event: 'member_added', tripId, tripTitle, recipientId: friend.profile_id });
-      addMember(tripId, friend.display_name, friend.profile_id);
+      const user = await ensureGuestIdentity();
+      if (!user) throw new Error('Sign in is required.');
+      if (trip.sharedMembers?.some((member) => member.accountId === user.id && member.role !== 'owner')) {
+        Alert.alert('Ask the trip owner', 'Only the person who made this trip can invite friends to it.');
+        return;
+      }
+      await syncCanonicalTrip(trip, user.id);
+      const result = await sendTripNotification({ event: 'member_added', tripId: trip.sharedTripId || trip.id, tripTitle: trip.title, recipientId: friend.profile_id });
+      // They become a member when they accept, so only mark the trip as shared here.
+      if (!trip.sharedTripId) updateTrip(trip.id, { sharedTripId: trip.id, sharedMembers: [{ accountId: user.id, displayName: profileName || 'You', avatarUrl: profilePhoto, role: 'owner' }] });
       onClose();
-      Alert.alert(
-        'Added to the trip',
-        result.pushSent ? `${friend.display_name} has been added and notified.` : `${friend.display_name} has been added. They may need to enable push notifications on their phone.`,
-      );
+      if (result.reason === 'pending_invite_exists') Alert.alert('Already invited', `${friend.display_name} has not answered your invitation yet.`);
+      else Alert.alert('Invitation sent', `${friend.display_name} can join from Home in Travino.`);
     } catch {
-      Alert.alert('Could not add this friend', 'Try again when you are online.');
+      Alert.alert('Could not invite this friend', 'Try again when you are online.');
     } finally { setAddingId(''); }
   };
 
   const available = friends.filter((friend) => !existingNames.includes(friend.display_name));
   return <Sheet visible={visible} title="Invite someone" onClose={onClose}>
-    <Text style={s.copy}>Choose someone you have connected with using a friend code. They will get a notification about this trip.</Text>
+    <Text style={s.copy}>Choose someone you have connected with using a friend code. They will get an invitation to join this trip.</Text>
     {loading ? <ActivityIndicator color={colors.blue} style={{ padding: 24 }}/> : available.length ? available.map((friend) => <Pressable key={friend.profile_id} disabled={!!addingId} onPress={() => add(friend)} style={s.friendOption}>
       <Avatar name={friend.display_name}/><Text style={[s.itemTitle, { flex: 1 }]}>{friend.display_name}</Text>{addingId === friend.profile_id ? <ActivityIndicator color={colors.blue}/> : <Ionicons name="add-circle-outline" size={24} color={colors.blue}/>}
     </Pressable>) : <Text style={s.copy}>No new friends to add yet. Connect first from Profile → Friends.</Text>}

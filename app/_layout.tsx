@@ -54,8 +54,10 @@ function AppNavigator() {
       const responseId = response.notification.request.identifier;
       if (handledNotificationResponse.current === responseId) return;
       handledNotificationResponse.current = responseId;
-      const data = response.notification.request.content.data as { tripId?: string; tab?: string; route?: string } | undefined;
+      const data = response.notification.request.content.data as { tripId?: string; tab?: string; route?: string; event?: string } | undefined;
       if (!data?.tripId) return;
+      // The trip is not on this device until the invitation is answered on Home.
+      if (data.event === 'member_added') { router.push('/' as never); return; }
       const trip = trips.find((item) => item.id === data.tripId || item.sharedTripId === data.tripId);
       setSelectedTripId(trip?.id ?? data.tripId);
       if (data.route === 'memory-book' && trip) router.push({ pathname: '/memory-book/[country]', params: { country: trip.country || trip.city, tripId: trip.id } } as never);

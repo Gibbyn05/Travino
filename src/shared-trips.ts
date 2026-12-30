@@ -81,6 +81,11 @@ export function mergeCanonicalTrip(trip: Trip, snapshot: SharedTripSnapshot, cur
   };
 }
 
+/** Builds the local copy of a trip the user just joined. The owner's private payload is never used. */
+export function joinedTrip(localId: string, sharedTripId: string, snapshot: SharedTripSnapshot, userId?: string): Trip {
+  return mergeCanonicalTrip({ id: localId, sharedTripId, title: 'Shared trip', city: '', country: '', startDate: '', endDate: '', createdAt: new Date().toISOString(), members: [], activities: [], packing: [], wishes: [], memories: [] }, snapshot, userId);
+}
+
 /** Returns the ticks the server now has, so the caller can stop resending them. */
 export async function syncCanonicalTrip(trip: Trip, userId: string): Promise<DeliveredTick[]> {
   if (!supabase) return [];
@@ -99,6 +104,13 @@ export async function syncCanonicalTrip(trip: Trip, userId: string): Promise<Del
     if (tripError) throw tripError;
     const { error: memberError } = await supabase.from('shared_trip_members').upsert({ trip_id: canonicalId, user_id: userId, role: 'owner', status: 'active' }, { onConflict: 'trip_id,user_id' });
     if (memberError) throw memberError;
+  } else if (trip.sharedMembers?.some((member) => member.accountId === userId && member.role === 'owner')) {
+    // Otherwise the next refresh would undo the owner's new title or dates.
+    const { error } = await supabase.from('shared_trips').update({
+      title: trip.title, city: trip.city, country: trip.country,
+      start_date: trip.startDate || null, end_date: trip.endDate || null, updated_at: new Date().toISOString(),
+    }).eq('id', canonicalId).eq('owner_id', userId);
+    if (error) throw error;
   }
   const activities = (trip.activities ?? [])
     .filter((activity: Activity) => isLocalOwnerTrip || activity.createdBy === userId)

@@ -12,6 +12,7 @@ import { planningTrip } from '@/src/trip-planning';
 import { tripNextStep } from '@/src/trip-guidance';
 import { CapybaraGuide } from '@/src/capybara-guide';
 import { activeHomeJourney, homeJourneyGuide } from '@/src/home-journey';
+import { TripInvites } from '@/src/trip-invites';
 import { useActivityDrafts } from '@/src/activity-draft-provider';
 import { activityDraftFor } from '@/src/activity-drafts';
 
@@ -79,6 +80,7 @@ export default function HomeScreen() {
   };
   return <ScrollView style={s.page} contentContainerStyle={[s.content, live && compact && { paddingTop: Math.max(insets.top + 8, 20) }]} showsVerticalScrollIndicator={false}>
     <View style={[s.topRow, live && compact && s.compactTopRow]}><Pressable accessibilityRole="button" accessibilityLabel="Open profile" onPress={() => router.push('/profile')} hitSlop={8} style={({ pressed }) => [s.profileDot, pressed && s.pressed]}>{profilePhoto ? <Image accessibilityLabel={`${profileName || 'Your'} profile photo`} source={{ uri: profilePhoto }} style={s.profilePhoto}/> : <Text style={s.profileInitial}>{(profileName || 'T').slice(0, 1).toUpperCase()}</Text>}</Pressable><Text style={s.greeting}>Hi {profileName || 'traveller'}!</Text></View>
+    <TripInvites/>
     {active && live ? <>
       <Text accessibilityRole="header" style={[s.todayTitle, compact && s.compactTodayTitle]}>Today in <Text style={{ color: colors.blue }}>{active.city}</Text></Text>
       <View style={[s.createCard, s.todayCard, compact && s.compactTodayCard]}>

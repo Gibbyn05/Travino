@@ -169,3 +169,38 @@ test('syncCanonicalTrip reports an update failure from the conflict branch', asy
   await assert.rejects(syncCanonicalTrip(makeTrip(), 'owner-a'), (error) => error === updateError);
   assert.equal(tripCalls(calls).filter((call) => call.op === 'update').length, 1);
 });
+
+function loadModule(supabase) {
+  const context = { console, globalThis: { __sharedTripsTestDeps: { supabase } }, exports: {}, module: { exports: {} }, require };
+  vm.runInNewContext(compiled, context, { filename: 'src/shared-trips.ts' });
+  return { ...context.exports, ...context.module.exports };
+}
+
+test('the owner keeps sending new title and dates after sharing, and a member never does', async () => {
+  const members = [{ accountId: 'owner-a', displayName: 'Ada', role: 'owner' }, { accountId: 'member-b', displayName: 'Bo', role: 'member' }];
+  const trip = makeTrip({ id: 'local', sharedTripId: 'trip-1', title: 'New title', startDate: '2030-07-01', endDate: '', sharedMembers: members });
+  const owner = createMock();
+  await loadModule(owner.mock).syncCanonicalTrip(trip, 'owner-a');
+  const update = tripCalls(owner.calls).find((call) => call.op === 'update');
+  assert.equal(update.payload.title, 'New title');
+  assert.equal(update.payload.end_date, null);
+  assert.deepEqual(tripCalls(owner.calls).filter((call) => call.op === 'eq').map((call) => call.value), ['trip-1', 'owner-a']);
+  const member = createMock();
+  await loadModule(member.mock).syncCanonicalTrip(trip, 'member-b');
+  assert.deepEqual(tripCalls(member.calls), []);
+});
+
+test('a joined trip starts with the shared content and nothing from the owner payload', () => {
+  const { joinedTrip } = loadModule(null);
+  const trip = joinedTrip('local', 'trip-1', {
+    trip: { title: 'Rome', city: 'Rome', country: 'Italy', start_date: null, end_date: null, payload: { packing: [{ id: 'secret' }], memories: [{ id: 'private' }] } },
+    activities: [{ id: 'a1', title: 'Colosseum', date: '2030-06-01' }],
+    packing: [{ id: 'p1', title: 'Tent', category: 'Other', completed: false, visibility: 'shared', created_by: 'owner-a' }],
+    members: [{ user_id: 'owner-a', display_name: 'Ada', role: 'owner', status: 'active' }],
+  }, 'member-b');
+  assert.equal(trip.id, 'local');
+  assert.equal(trip.sharedTripId, 'trip-1');
+  assert.equal(trip.startDate, '');
+  assert.deepEqual([trip.activities.length, trip.packing.length, trip.memories.length, trip.members[0]], [1, 1, 0, 'Ada']);
+  assert.equal(JSON.stringify(trip).includes('secret'), false);
+});

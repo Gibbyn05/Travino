@@ -10,6 +10,7 @@ import { CapybaraLoader } from '@/src/capybara-loader';
 
 import { ensureGuestIdentity, supabase } from '@/src/lib/supabase';
 import { useTravel } from '@/src/store';
+import { TripInvites } from '@/src/trip-invites';
 
 type SocialProfile = {
   friendship_id: string;
@@ -147,6 +148,7 @@ export default function FriendsTab() {
       <View style={s.headingCopy}><Text style={s.eyebrow}>Your travel circle</Text><Text accessibilityRole="header" style={s.pageTitle}>Friends</Text></View>
       {!(open && inviteSent) && <CapybaraMoment size={96} variant="friends"/>}
     </View>
+    <TripInvites/>
     <Card style={s.inviteCard}>
       <Text accessibilityRole="header" style={s.cardTitle}>Bring a friend</Text>
       <PrimaryButton title="Add a friend" icon="person-add-outline" onPress={openAddFriend}/>
