@@ -9,10 +9,19 @@ const key = process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY;
 export const supabase = url && key ? createClient(url, key, { auth: { storage, persistSession: true, autoRefreshToken: true, detectSessionInUrl: false } }) : null;
 
 /** Creates a scoped anonymous Supabase identity for a guest who joins by invite link. */
-export async function ensureGuestIdentity() {
+export async function getCurrentUser() {
   if (!supabase) return null;
-  const { data: current } = await supabase.auth.getSession();
-  if (current.session) return current.session.user;
+  const { data, error } = await supabase.auth.getSession();
+  if (error) throw error;
+  return data.session?.user ?? null;
+}
+
+/** Reuses the current identity and preserves the existing guest sign-in fallback. */
+export async function ensureGuestIdentity(options: { createIfMissing?: boolean } = { createIfMissing: false }) {
+  if (!supabase) return null;
+  const current = await getCurrentUser();
+  if (current) return current;
+  if (!options.createIfMissing) return null;
   const { data, error } = await supabase.auth.signInAnonymously();
   if (error) throw error;
   return data.user;

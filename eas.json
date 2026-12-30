@@ -1,6 +1,6 @@
 {
   "cli": {
-    "version": ">= 17.0.0",
+    "version": ">= 25.3.0",
     "appVersionSource": "remote"
   },
   "build": {
@@ -11,6 +11,11 @@
     "preview": {
       "distribution": "internal"
     },
+    "production": {
+      "autoIncrement": true
+    }
+  },
+  "submit": {
     "production": {}
   }
 }

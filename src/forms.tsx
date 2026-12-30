@@ -1,7 +1,7 @@
 // @ts-nocheck
 import { Children, isValidElement, ReactNode } from 'react';
 import { Ionicons } from '@expo/vector-icons';
-import { AccessibilityInfo, Animated, Easing, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
+import { AccessibilityInfo, Animated, Easing, Keyboard, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors, fonts } from './theme';
@@ -19,7 +19,16 @@ export function Sheet({ visible, title, onClose, children }: { visible: boolean;
   const dimOpacity = useRef(new Animated.Value(0)).current;
   const nativeDriver = Platform.OS !== 'web';
   const reduceMotion = useReducedMotion();
-  const maximumHeight = Math.max(0, height - insets.top - 12);
+  const [keyboardHeight, setKeyboardHeight] = useState(0);
+  useEffect(() => {
+    if (Platform.OS === 'web') return;
+    const showEvent = Platform.OS === 'ios' ? 'keyboardWillChangeFrame' : 'keyboardDidShow';
+    const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+    const showSubscription = Keyboard.addListener(showEvent, (event) => setKeyboardHeight(Math.max(0, event.endCoordinates.height)));
+    const hideSubscription = Keyboard.addListener(hideEvent, () => setKeyboardHeight(0));
+    return () => { showSubscription.remove(); hideSubscription.remove(); };
+  }, []);
+  const maximumHeight = Math.max(0, height - insets.top - keyboardHeight - 12);
   const nodes = Children.toArray(children);
   const last = nodes[nodes.length - 1];
   const footer = isValidElement(last) && last.type === PrimaryButton ? last : null;
@@ -46,12 +55,12 @@ export function Sheet({ visible, title, onClose, children }: { visible: boolean;
   };
 
   return <Modal visible={visible} animationType="none" transparent statusBarTranslucent onRequestClose={close}>
-    <KeyboardAvoidingView style={s.modalRoot} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+    <KeyboardAvoidingView style={s.modalRoot} behavior={Platform.OS === 'ios' ? 'padding' : 'height'} keyboardVerticalOffset={0}>
       <Pressable accessibilityRole="button" accessibilityLabel="Close sheet" onPress={close} style={StyleSheet.absoluteFill}><Animated.View style={[s.modalDim, { opacity: dimOpacity }]}/></Pressable>
       <Animated.View style={[s.dialog, { maxHeight: maximumHeight, transform: [{ translateY }] }]}>
         <View style={s.handle}/>
         <View style={s.header}><Text style={s.title} numberOfLines={1}>{title}</Text><Pressable accessibilityRole="button" accessibilityLabel={`Close ${title}`} onPress={close} hitSlop={10} style={s.closeButton}><Ionicons name="close" size={18} color={colors.muted}/></Pressable></View>
-        <ScrollView style={s.formScroll} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled" keyboardDismissMode="interactive" automaticallyAdjustKeyboardInsets contentContainerStyle={s.formContent}>{body}</ScrollView>
+        <ScrollView style={s.formScroll} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled" keyboardDismissMode="none" automaticallyAdjustKeyboardInsets={false} contentContainerStyle={s.formContent}>{body}</ScrollView>
         {footer ? <View style={[s.stickyFooter, { paddingBottom: Math.max(insets.bottom, 12) }]}>{footer}</View> : null}
       </Animated.View>
     </KeyboardAvoidingView>
@@ -230,12 +239,12 @@ const s = StyleSheet.create({ backdrop: { flex: 1, justifyContent: 'flex-end', b
 Object.assign(s, StyleSheet.create({
   modalRoot: { flex: 1, justifyContent: 'flex-end' },
   modalDim: { flex: 1, backgroundColor: 'rgba(44,31,24,.34)' },
-  dialog: { width: '100%', backgroundColor: '#FFFDF9', borderTopLeftRadius: 22, borderTopRightRadius: 22, overflow: 'hidden', shadowColor: '#3D2A22', shadowOpacity: .2, shadowRadius: 26, shadowOffset: { width: 0, height: -8 }, elevation: 16 },
+  dialog: { width: '100%', minHeight: 0, flexShrink: 1, backgroundColor: '#FFFDF9', borderTopLeftRadius: 22, borderTopRightRadius: 22, overflow: 'hidden', shadowColor: '#3D2A22', shadowOpacity: .2, shadowRadius: 26, shadowOffset: { width: 0, height: -8 }, elevation: 16 },
   handle: { height: 4, width: 38, borderRadius: 2, backgroundColor: '#D8D0C6', alignSelf: 'center', marginTop: 9, marginBottom: 8 },
   header: { minHeight: 48, paddingHorizontal: 16, marginBottom: 0, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   closeButton: { width: 40, height: 40, borderRadius: 20, backgroundColor: '#F5F1EB', alignItems: 'center', justifyContent: 'center' },
   title: { color: colors.text, fontFamily: fonts.heading, fontSize: 26, fontWeight: '700' },
-  formScroll: { flexGrow: 0, flexShrink: 1 },
+  formScroll: { flexGrow: 0, flexShrink: 1, minHeight: 0 },
   formContent: { padding: 16, paddingTop: 8, paddingBottom: 20 },
   stickyFooter: { paddingTop: 10, paddingHorizontal: 16, borderTopWidth: 1, borderTopColor: '#EEE7DE', backgroundColor: '#FFFDF9' },
   backdrop: { flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(29,29,40,.32)' },

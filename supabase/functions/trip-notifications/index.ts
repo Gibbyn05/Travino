@@ -1,4 +1,5 @@
 import { createClient } from 'npm:@supabase/supabase-js@2';
+import { packingAssignmentDedupeKey } from './packing-event.ts';
 
 const cors = {
   'Access-Control-Allow-Origin': '*',
@@ -49,6 +50,7 @@ Deno.serve(async (request) => {
       trip_id: tripId,
       owner_id: actorId,
       member_id: recipientId,
+      trip_title: tripTitle,
       display_name: profile.data?.display_name || 'Friend',
     }, { onConflict: 'trip_id,owner_id,member_id' });
     if (error) return json({ error: error.message }, 500);
@@ -61,6 +63,49 @@ Deno.serve(async (request) => {
 
   const itemTitle = typeof body.itemTitle === 'string' ? body.itemTitle.trim().slice(0, 100) : '';
   if (event === 'packing_assigned' && !itemTitle) return json({ error: 'An item name is required.' }, 400);
+
+  // New databases deliver packing assignments through the canonical
+  // notification_events trigger. Legacy clients still call this function, so
+  // converge that call onto the same event row when the new columns exist.
+  // If the columns are absent on an older backend, retain the direct push path.
+  if (event === 'packing_assigned') {
+    const { data: item, error: itemError } = await admin.from('shared_trip_packing_items')
+      .select('id,created_by,assigned_to,updated_at,assignment_version,title')
+      .eq('trip_id', tripId)
+      .eq('created_by', actorId)
+      .eq('assigned_to', recipientId)
+      .eq('title', itemTitle)
+      .is('deleted_at', null)
+      .order('updated_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    const legacySchemaError = (error: { code?: string } | null | undefined) => error?.code === '42703' || error?.code === '42P01';
+    if (itemError && !legacySchemaError(itemError)) return json({ error: 'Could not verify the packing assignment.' }, 500);
+    if (item?.id && item.updated_at && typeof item.assignment_version === 'number') {
+      const dedupeKey = packingAssignmentDedupeKey(item.id, recipientId, item.assignment_version);
+      const { error: queueError } = await admin.from('notification_events').insert({
+        kind: 'packing_assigned',
+        actor_id: actorId,
+        trip_id: tripId,
+        recipient_id: recipientId,
+        item_title: itemTitle,
+        packing_item_id: item.id,
+        assignment_updated_at: item.updated_at,
+        dedupe_key: dedupeKey,
+      });
+      if (!queueError || queueError.code === '23505') {
+        return json({ ok: true, pushSent: false, reason: queueError ? 'canonical_event_already_queued' : 'canonical_event_queued' });
+      }
+      if (!legacySchemaError(queueError)) return json({ error: 'Could not queue the packing assignment notification.' }, 500);
+    }
+    // With the additive schema in place, the database trigger is authoritative.
+    // Do not send a second direct push if an old client supplied a title that
+    // cannot be resolved to the canonical row.
+    const { error: canonicalSchemaError } = await admin.from('notification_events').select('dedupe_key').limit(1);
+    if (!canonicalSchemaError) return json({ ok: true, pushSent: false, reason: 'canonical_event_expected' });
+    if (!legacySchemaError(canonicalSchemaError)) return json({ error: 'Could not verify notification compatibility.' }, 500);
+  }
+
   const { data: devices, error: devicesError } = await admin.from('push_devices').select('expo_push_token').eq('user_id', recipientId);
   if (devicesError) return json({ error: devicesError.message }, 500);
   const tokens = (devices || []).map((device) => device.expo_push_token as string);

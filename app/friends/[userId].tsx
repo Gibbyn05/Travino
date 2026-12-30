@@ -1,10 +1,11 @@
 import { Ionicons } from '@expo/vector-icons';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { JournalBook } from '@/src/memory-journal';
 import { EmptyMoment, PageTitle } from '@/src/ui';
 import { colors } from '@/src/theme';
+import { CapybaraLoader } from '@/src/capybara-loader';
 import { supabase } from '@/src/lib/supabase';
 import { Trip } from '@/src/store';
 
@@ -50,7 +51,7 @@ export default function FriendBooksShelf() {
 
   return <ScrollView style={s.page} contentContainerStyle={s.content} showsVerticalScrollIndicator={false}>
     <Pressable accessibilityRole="button" accessibilityLabel="Back to friends" onPress={() => router.back()} style={s.back}><Ionicons name="chevron-back" size={22} color={colors.text}/><Text style={s.backText}>Friends</Text></Pressable>
-    {loading ? <ActivityIndicator color={colors.blue} style={{ marginTop: 72 }}/> : unavailable ? <EmptyMoment title="This book is private" copy="Only public books from accepted friends can be opened." actionTitle="Back to friends" onPress={() => router.back()} icon="arrow-back"/> : <>
+    {loading ? <CapybaraLoader size={56}/> : unavailable ? <EmptyMoment title="This book is private" copy="Only public books from accepted friends can be opened." actionTitle="Back to friends" onPress={() => router.back()} icon="arrow-back"/> : <>
       <PageTitle eyebrow="A friend's travel journal">{`${name}'s books`}</PageTitle>
       {trips.length ? <View style={s.shelf}>{trips.map((trip, index) => <JournalBook key={trip.id} trip={trip} index={index} isPublic readOnly onPress={() => router.push({ pathname: '/friends/[userId]/[tripId]', params: { userId: id, tripId: trip.id } } as never)}/>)}</View> : <EmptyMoment title="No shared books yet" copy={`${name} has not shared a memory book with friends yet.`} actionTitle="Back to friends" onPress={() => router.back()} icon="arrow-back"/>}
     </>}

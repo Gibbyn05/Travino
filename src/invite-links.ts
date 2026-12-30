@@ -1,14 +1,13 @@
 import * as Linking from 'expo-linking';
 import storage from './lib/persistent-storage';
+import { PUBLIC_APP_URL } from './invites';
 
 const PENDING_INVITE_KEY = '@travino/pending-invite-v1';
-const DEFAULT_WEB_BASE = 'https://travino.site';
-
 export function inviteWebBase() {
   // Invitation URLs intentionally use the public invitation host, not the
   // app's general web URL. This keeps share links stable when the app shell
   // is hosted on a different Vercel URL.
-  return (process.env.EXPO_PUBLIC_INVITE_BASE_URL || DEFAULT_WEB_BASE).replace(/\/$/, '');
+  return PUBLIC_APP_URL;
 }
 
 export function inviteWebUrl(token: string, browserOnly = false) {

@@ -28,6 +28,17 @@ export default function JoinTrip() {
       const id = createTrip({ ...sharedTrip!, sharedTripId: tripId, members: [...sharedTrip!.members, name.trim()] });
       setSelectedTripId(id);
     }
+    if (supabase && user && sharedTrip?.ownerId && sharedTrip.ownerId !== user.id) {
+      const { error } = await supabase.from('travel_trip_memberships').upsert({
+        trip_id: tripId,
+        owner_id: sharedTrip.ownerId,
+        member_id: user.id,
+        display_name: name.trim(),
+        trip_title: sharedTrip.title,
+        joined_via_invite: true,
+      }, { onConflict: 'trip_id,owner_id,member_id' });
+      if (error) console.error('[Notifications] Could not register joined trip membership', error);
+    }
     router.replace('/trip');
   };
   return <View style={s.page}>

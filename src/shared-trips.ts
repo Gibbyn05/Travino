@@ -1,4 +1,5 @@
 import { supabase } from './lib/supabase';
+import * as Crypto from 'expo-crypto';
 import type { Activity, PackingItem, Trip } from './store';
 
 export type SharedTripSnapshot = {
@@ -20,16 +21,76 @@ function safeMember(row: any): SharedTripMember | null {
   return { user_id: userId, display_name: displayName, avatar_url: avatarUrl, role: row?.role === 'owner' ? 'owner' : 'member', status: 'active' };
 }
 
+function optionalTripDate(value: unknown, fallback?: string): string {
+  if (value === null || value === undefined || value === '') return fallback || '';
+  const text = String(value);
+  return text === 'undefined' || text === 'null' ? (fallback || '') : text;
+}
+
+export function mergeCanonicalTrip(trip: Trip, snapshot: SharedTripSnapshot, currentUserId?: string): Trip {
+  const sharedMembers = snapshot.members
+    .filter((member) => typeof member.user_id === 'string' && member.user_id.trim())
+    .map((member) => ({
+      accountId: member.user_id,
+      displayName: String(member.display_name || 'Traveler').trim() || 'Traveler',
+      avatarUrl: member.avatar_url,
+      role: member.role === 'owner' ? 'owner' as const : 'member' as const,
+    }));
+  const memberById = new Map(sharedMembers.map((member) => [member.accountId, member.displayName]));
+  const remoteActivities = snapshot.activities.map((activity, index) => ({
+    ...(activity as Activity),
+    id: String(activity.id || `remote-activity-${index}`),
+    title: String(activity.title || 'Activity'),
+    date: String(activity.date || ''),
+    startTime: String(activity.startTime || ''),
+    createdBy: typeof activity.createdBy === 'string' ? activity.createdBy : undefined,
+  })) as Activity[];
+  const remoteActivityIds = new Set(remoteActivities.map((activity) => activity.id));
+  const localActivities = currentUserId
+    ? trip.activities.filter((activity) => activity.createdBy === currentUserId && !remoteActivityIds.has(activity.id))
+    : [];
+  const remotePacking = snapshot.packing.map((item, index) => ({
+    id: String(item.id || `remote-packing-${index}`),
+    title: String(item.title || 'Item'),
+    category: String(item.category || 'Other'),
+    done: Boolean(item.completed),
+    visibility: item.visibility === 'shared' ? 'shared' as const : 'private' as const,
+    assignedTo: typeof item.assigned_to === 'string' ? item.assigned_to : undefined,
+    person: typeof item.assigned_to === 'string' ? memberById.get(item.assigned_to) : undefined,
+    createdBy: typeof item.created_by === 'string' ? item.created_by : undefined,
+  }));
+  const remotePackingIds = new Set(remotePacking.map((item) => item.id));
+  const localPrivatePacking = currentUserId
+    ? trip.packing.filter((item) => item.visibility === 'private' && item.createdBy === currentUserId && !remotePackingIds.has(item.id))
+    : [];
+  return {
+    ...trip,
+    title: String(snapshot.trip.title || trip.title),
+    city: String(snapshot.trip.city || trip.city),
+    country: String(snapshot.trip.country || trip.country),
+    startDate: optionalTripDate(snapshot.trip.start_date, trip.startDate),
+    endDate: optionalTripDate(snapshot.trip.end_date, trip.endDate),
+    activities: [...remoteActivities, ...localActivities],
+    sharedMembers,
+    members: sharedMembers.map((member) => member.displayName),
+    packing: [...remotePacking, ...localPrivatePacking],
+  };
+}
+
 export async function syncCanonicalTrip(trip: Trip, userId: string) {
   if (!supabase) return;
   const canonicalId = trip.sharedTripId || trip.id;
   const isLocalOwnerTrip = !trip.sharedTripId;
   if (isLocalOwnerTrip) {
-    const { error: tripError } = await supabase.from('shared_trips').upsert({
+    const canonicalTrip = {
       id: canonicalId, owner_id: userId, title: trip.title, city: trip.city, country: trip.country,
-      start_date: trip.startDate, end_date: trip.endDate, payload: trip,
+      start_date: trip.startDate || null, end_date: trip.endDate || null, payload: trip,
       updated_at: new Date().toISOString(),
-    }, { onConflict: 'id' });
+    };
+    const { error: insertError } = await supabase.from('shared_trips').insert(canonicalTrip);
+    const tripError = insertError?.code === '23505'
+      ? (await supabase.from('shared_trips').update(canonicalTrip).eq('id', canonicalId).eq('owner_id', userId)).error
+      : insertError;
     if (tripError) throw tripError;
     const { error: memberError } = await supabase.from('shared_trip_members').upsert({ trip_id: canonicalId, user_id: userId, role: 'owner', status: 'active' }, { onConflict: 'trip_id,user_id' });
     if (memberError) throw memberError;
@@ -130,3 +191,15 @@ export async function listSharedTripInvites(tripId: string): Promise<SharedTripI
   return (data || []) as SharedTripInvite[];
 }
 
+/** Re-checks a cached invite without ever exposing the token hash to the client. */
+export async function getSharedTripInviteStatus(token: string): Promise<SharedTripInviteStatus | null> {
+  if (!supabase) throw new Error('Supabase is not configured.');
+  const tokenHash = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, token);
+  const { data, error } = await supabase
+    .from('shared_trip_invites')
+    .select('expires_at,revoked_at,accepted_by')
+    .eq('token_hash', tokenHash)
+    .maybeSingle();
+  if (error) throw error;
+  return data as SharedTripInviteStatus | null;
+}

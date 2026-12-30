@@ -11,9 +11,10 @@ import { colors } from '@/src/theme';
 import { PrimaryButton } from '@/src/ui';
 import { CapybaraGuide } from '@/src/capybara-guide';
 import { validTripDates } from '@/src/trip-planning';
+import { canCreateTrip } from '@/src/lib/entitlements';
 
 export default function NewTripScreen() {
-  const { createTrip } = useTravel();
+  const { createTrip, trips, isPlus } = useTravel();
   const insets = useSafeAreaInsets();
   const compact = useWindowDimensions().height < 740;
   const [step, setStep] = useState(0);
@@ -35,7 +36,17 @@ export default function NewTripScreen() {
     }
     creating.current = true;
     Keyboard.dismiss();
+    if (!canCreateTrip(trips, isPlus)) {
+      creating.current = false;
+      router.push({ pathname: '/premium', params: { after: 'new-trip', reason: 'trip-limit' } } as never);
+      return;
+    }
     const id = createTrip({ title: `${destination.value} trip`, city: destination.value, country: destination.detail, destinationTimeZone: destination.timeZone ?? destinationTimeZoneFor(destination.value, destination.detail), startDate: withoutDates ? '' : start, endDate: withoutDates ? '' : end, members: [] });
+    if (!id) {
+      creating.current = false;
+      router.push({ pathname: '/premium', params: { after: 'new-trip', reason: 'trip-limit' } } as never);
+      return;
+    }
     router.replace({ pathname: '/trip', params: { tab: 'Overview', welcome: id } });
   };
 
