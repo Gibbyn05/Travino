@@ -11,6 +11,7 @@ export type SharedTripSnapshot = {
 export type SharedTripMember = { user_id: string; display_name: string; avatar_url?: string | null; role: 'owner' | 'member'; status: 'active' };
 export type SharedTripInvite = { id: string; expires_at: string; revoked_at?: string | null; accepted_by?: string | null };
 export type SharedTripInviteStatus = Pick<SharedTripInvite, 'expires_at' | 'revoked_at' | 'accepted_by'>;
+export type DeliveredTick = { itemId: string; donePending: string };
 export type TargetedTripInvite = { id: string; trip_id: string; trip_title: string; inviter_id: string; inviter_name: string; expires_at: string };
 
 function safeMember(row: any): SharedTripMember | null {
@@ -49,11 +50,14 @@ export function mergeCanonicalTrip(trip: Trip, snapshot: SharedTripSnapshot, cur
   const localActivities = currentUserId
     ? trip.activities.filter((activity) => activity.createdBy === currentUserId && !remoteActivityIds.has(activity.id))
     : [];
+  // A tick the server has not confirmed yet must survive a refresh.
+  const pendingTicks = new Map(trip.packing.filter((item) => item.donePending).map((item) => [item.id, item]));
   const remotePacking = snapshot.packing.map((item, index) => ({
     id: String(item.id || `remote-packing-${index}`),
     title: String(item.title || 'Item'),
     category: String(item.category || 'Other'),
-    done: Boolean(item.completed),
+    done: pendingTicks.get(String(item.id))?.done ?? Boolean(item.completed),
+    donePending: pendingTicks.get(String(item.id))?.donePending,
     visibility: item.visibility === 'shared' ? 'shared' as const : 'private' as const,
     assignedTo: typeof item.assigned_to === 'string' ? item.assigned_to : undefined,
     person: typeof item.assigned_to === 'string' ? memberById.get(item.assigned_to) : undefined,
@@ -77,8 +81,9 @@ export function mergeCanonicalTrip(trip: Trip, snapshot: SharedTripSnapshot, cur
   };
 }
 
-export async function syncCanonicalTrip(trip: Trip, userId: string) {
-  if (!supabase) return;
+/** Returns the ticks the server now has, so the caller can stop resending them. */
+export async function syncCanonicalTrip(trip: Trip, userId: string): Promise<DeliveredTick[]> {
+  if (!supabase) return [];
   const canonicalId = trip.sharedTripId || trip.id;
   const isLocalOwnerTrip = !trip.sharedTripId;
   if (isLocalOwnerTrip) {
@@ -102,21 +107,39 @@ export async function syncCanonicalTrip(trip: Trip, userId: string) {
     const { error } = await supabase.from('shared_trip_activities').upsert(activities, { onConflict: 'id' });
     if (error) throw error;
   }
-  const packing = (trip.packing ?? [])
-    .filter((item: PackingItem) => isLocalOwnerTrip || item.createdBy === userId || item.visibility === 'shared')
-    .map((item: PackingItem) => ({ id: item.id, trip_id: canonicalId, title: item.title, category: item.category, completed: item.done, visibility: item.visibility || 'private', assigned_to: item.assignedTo || null, created_by: item.createdBy || userId, updated_at: new Date().toISOString(), deleted_at: null }));
-  if (packing.length) {
-    const { error } = await supabase.from('shared_trip_packing_items').upsert(packing, { onConflict: 'id' });
+  // Only send what this user changed. Sending the whole list would be rejected
+  // for items other members created, and could undo what they have packed.
+  const { data: existingPacking, error: existingPackingError } = await supabase.from('shared_trip_packing_items').select('id,created_by,completed,visibility').eq('trip_id', canonicalId).is('deleted_at', null);
+  if (existingPackingError) throw existingPackingError;
+  const existingById = new Map((existingPacking ?? []).map((row) => [String(row.id), row]));
+  const newPacking = (trip.packing ?? [])
+    .filter((item: PackingItem) => !existingById.has(item.id) && (item.createdBy === userId || (!item.createdBy && isLocalOwnerTrip)))
+    .map((item: PackingItem) => ({ id: item.id, trip_id: canonicalId, title: item.title, category: item.category, completed: item.done, visibility: item.visibility || 'private', assigned_to: item.assignedTo || null, created_by: userId, updated_at: new Date().toISOString(), deleted_at: null }));
+  if (newPacking.length) {
+    const { error } = await supabase.from('shared_trip_packing_items').upsert(newPacking, { onConflict: 'id' });
     if (error) throw error;
   }
-  const { data: existingPacking, error: existingPackingError } = await supabase.from('shared_trip_packing_items').select('id,created_by').eq('trip_id', canonicalId).is('deleted_at', null);
-  if (existingPackingError) throw existingPackingError;
+  const newPackingIds = new Set(newPacking.map((item) => item.id));
+  const deliveredTicks: DeliveredTick[] = [];
+  let rejectedTick: unknown;
+  for (const item of trip.packing ?? []) {
+    const row = existingById.get(item.id);
+    if (row && Boolean(row.completed) !== item.done) {
+      const ownPrivateItem = row.visibility === 'private' && row.created_by === userId;
+      if (!item.donePending && !ownPrivateItem) continue;
+      const { error } = await supabase.from('shared_trip_packing_items').update({ completed: item.done, updated_at: new Date().toISOString() }).eq('id', item.id).eq('trip_id', canonicalId);
+      if (error) { rejectedTick = rejectedTick || error; continue; }
+    }
+    if (item.donePending && (row || newPackingIds.has(item.id))) deliveredTicks.push({ itemId: item.id, donePending: item.donePending });
+  }
   const currentPackingIds = new Set((trip.packing ?? []).map((item) => item.id));
   const removedOwnedIds = (existingPacking ?? []).filter((row) => !currentPackingIds.has(String(row.id)) && row.created_by === userId).map((row) => String(row.id));
   if (removedOwnedIds.length) {
     const { error } = await supabase.from('shared_trip_packing_items').delete().in('id', removedOwnedIds);
     if (error) throw error;
   }
+  if (rejectedTick) throw rejectedTick;
+  return deliveredTicks;
 }
 
 export async function readCanonicalTrip(tripId: string): Promise<SharedTripSnapshot | null> {

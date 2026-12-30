@@ -21,10 +21,22 @@ export function reconcileRejectedPacking(trip: Trip, rows: CanonicalPackingRow[]
     return {
       ...item,
       done: Boolean(row.completed),
+      donePending: undefined,
       assignedTo: typeof row.assigned_to === 'string' ? row.assigned_to : undefined,
       visibility: row.visibility === 'shared' ? 'shared' as const : 'private' as const,
       createdBy: typeof row.created_by === 'string' ? row.created_by : item.createdBy,
     };
   });
   return { ...trip, packing };
+}
+
+/** Clears delivered ticks, but keeps an item the user has ticked again since. */
+export function clearDeliveredTicks(trip: Trip, delivered: Array<{ itemId: string; donePending: string }>): Trip {
+  const deliveredById = new Map(delivered.map((tick) => [tick.itemId, tick.donePending]));
+  return { ...trip, packing: trip.packing.map((item: PackingItem) => item.donePending && deliveredById.get(item.id) === item.donePending ? { ...item, donePending: undefined } : item) };
+}
+
+/** The marker belongs to this device: a stored copy could resend an old tick later. */
+export function withoutPendingTicks(trip: Trip): Trip {
+  return { ...trip, packing: (trip.packing ?? []).map(({ donePending, ...item }: PackingItem) => item) };
 }

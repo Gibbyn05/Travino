@@ -13,13 +13,13 @@ import { canAddMemoryPhoto, canCreateTrip, isPlus as resolveIsPlus, TravinoPlan 
 import { addRevenueCatCustomerInfoListener, configureRevenueCat, hasRevenueCatEntitlement, isRevenueCatAvailable, logInRevenueCat, logOutRevenueCat, readCachedRevenueCatEntitlement, refreshRevenueCatCustomerInfo } from './lib/revenuecat';
 import { cancelDepartureReminder, DEFAULT_REMINDER_PREFERENCES, registerForPushNotifications, requestLocalNotificationPermission, scheduleAllTripReminders, ReminderPreferences } from './notifications';
 import { mergeCanonicalTrip, readCanonicalTrip, syncCanonicalTrip } from './shared-trips';
-import { reconcileRejectedPacking } from './packing-reconciliation';
+import { clearDeliveredTicks, reconcileRejectedPacking, withoutPendingTicks } from './packing-reconciliation';
 import { accountStateKey } from './auth-state';
 import { readOwnedScopedCache } from './account-cache';
 import { activateSession, currentSessionIdentity, isCurrentSession, runIdentityBound, type SessionIdentity } from './session-lifecycle';
 
 export type Activity = { id: string; title: string; date: string; startTime: string; endTime?: string; location?: string; note?: string; participants?: string[]; createdBy?: string };
-export type PackingItem = { id: string; title: string; person?: string; category: string; done: boolean; visibility?: 'private' | 'shared'; assignedTo?: string; createdBy?: string };
+export type PackingItem = { id: string; title: string; person?: string; category: string; done: boolean; /** Set while a tick has not reached the server. */ donePending?: string; visibility?: 'private' | 'shared'; assignedTo?: string; createdBy?: string };
 export type TripMember = { accountId: string; displayName: string; avatarUrl?: string | null; role: 'owner' | 'member' };
 export type WishReaction = 'like' | 'meh' | 'dislike';
 export type Wish = { id: string; name: string; category: string; location?: string; note?: string; link?: string; voted: boolean; reactions?: Record<string, { displayName: string; reaction: WishReaction }> };
@@ -413,14 +413,22 @@ export function TravelProvider({ children }: { children: ReactNode }) {
     });
     return () => { active = false; };
   }, []);
-  const persistRemote = (next: StoredState) => { const client = supabase; if (!client || !ready || !activeUserId.current || !sessionIdentity.current) return; const expectedUserId = activeUserId.current; const expectedIdentity = sessionIdentity.current; remoteWrites.current = remoteWrites.current.catch(() => undefined).then(async () => { if (!isCurrentSession(expectedIdentity)) return; const user = await getCurrentUser(); if (!user || user.id !== expectedUserId || !isCurrentSession(expectedIdentity)) return; const { error } = await client.from('travel_states').upsert({ user_id: user.id, payload: next, updated_at: new Date().toISOString() }); if (error) throw error; if (!isCurrentSession(expectedIdentity)) return; for (const trip of next.trips) await syncCanonicalTrip(trip, user.id); }).catch(async (error) => {
+  const persistRemote = (next: StoredState) => { const client = supabase; if (!client || !ready || !activeUserId.current || !sessionIdentity.current) return; const expectedUserId = activeUserId.current; const expectedIdentity = sessionIdentity.current; remoteWrites.current = remoteWrites.current.catch(() => undefined).then(async () => { if (!isCurrentSession(expectedIdentity)) return; const user = await getCurrentUser(); if (!user || user.id !== expectedUserId || !isCurrentSession(expectedIdentity)) return; const { error } = await client.from('travel_states').upsert({ user_id: user.id, payload: { ...next, trips: next.trips.map(withoutPendingTicks) }, updated_at: new Date().toISOString() }); if (error) throw error; if (!isCurrentSession(expectedIdentity)) return; for (const trip of next.trips) {
+    const delivered = await syncCanonicalTrip(trip, user.id);
+    if (!isCurrentSession(expectedIdentity)) return;
+    if (delivered.length) setState((current) => {
+      const settled = { ...current, trips: current.trips.map((item) => item.id === trip.id ? clearDeliveredTicks(item, delivered) : item) };
+      void storage.setItem(stateStorageKey.current, JSON.stringify(settled)).catch(() => undefined);
+      return settled;
+    });
+  } }).catch(async (error) => {
     console.error('[Travel] Remote state sync failed', error);
     const errorCode = typeof error === 'object' && error && 'code' in error ? String((error as { code?: unknown }).code || '') : '';
     if (errorCode !== '42501' || !isCurrentSession(expectedIdentity)) return;
     const currentUser = await getCurrentUser().catch(() => null);
     if (!currentUser || currentUser.id !== expectedUserId || !isCurrentSession(expectedIdentity)) return;
-    for (const trip of next.trips.filter((item) => item.sharedTripId)) {
-      const snapshot = await readCanonicalTrip(trip.sharedTripId as string).catch(() => null);
+    for (const trip of next.trips.filter((item) => item.sharedTripId || item.packing.some((packed) => packed.donePending))) {
+      const snapshot = await readCanonicalTrip(trip.sharedTripId || trip.id).catch(() => null);
       if (!snapshot || !isCurrentSession(expectedIdentity)) continue;
       setState((current) => {
         const repaired = { ...current, trips: current.trips.map((item) => item.id === trip.id ? reconcileRejectedPacking(item, snapshot.packing) : item) };
@@ -700,11 +708,11 @@ export function TravelProvider({ children }: { children: ReactNode }) {
       const currentUserId = activeUserId.current;
       const target = trip.packing.find((item) => item.id === itemId);
       if (!target || (target.assignedTo && target.assignedTo !== currentUserId)) return;
-      updateTrip(tripId, { packing: trip.packing.map((item) => item.id === itemId ? { ...item, done: !item.done } : item) });
+      updateTrip(tripId, { packing: trip.packing.map((item) => item.id === itemId ? { ...item, done: !item.done, donePending: uid() } : item) });
     }, removePacking: (tripId, itemId) => updateTrip(tripId, { packing: (state.trips.find((trip) => trip.id === tripId)?.packing ?? []).filter((item) => item.id !== itemId) }),
     restoreActivity: (tripId, item, index) => change(current => ({ ...current, trips: current.trips.map(trip => trip.id === tripId ? { ...trip, activities: restoreItem(trip.activities, item, index) } : trip) })),
     restorePacking: (tripId, item, index) => change(current => ({ ...current, trips: current.trips.map(trip => trip.id === tripId ? { ...trip, packing: restoreItem(trip.packing, item, index) } : trip) })),
-    copyPacking: (fromTripId, toTripId, categories) => { const source = state.trips.find((trip) => trip.id === fromTripId); const target = state.trips.find((trip) => trip.id === toTripId); if (source && target) updateTrip(toTripId, { packing: [...target.packing, ...source.packing.filter((item) => categories.includes(item.category)).map((item) => ({ ...item, id: uid(), done: false }))] }); },
+    copyPacking: (fromTripId, toTripId, categories) => { const source = state.trips.find((trip) => trip.id === fromTripId); const target = state.trips.find((trip) => trip.id === toTripId); if (source && target) updateTrip(toTripId, { packing: [...target.packing, ...source.packing.filter((item) => categories.includes(item.category)).map((item) => ({ ...item, id: uid(), done: false, donePending: undefined, createdBy: activeUserId.current }))] }); },
     addWish: (tripId, item) => updateTrip(tripId, { wishes: [...(state.trips.find((trip) => trip.id === tripId)?.wishes ?? []), { ...item, id: uid(), voted: false, reactions: {} }] }), toggleWish: (tripId, wishId) => updateTrip(tripId, { wishes: (state.trips.find((trip) => trip.id === tripId)?.wishes ?? []).map((item) => item.id === wishId ? { ...item, voted: !item.voted } : item) }), setWishReaction: (tripId, wishId, voterId, displayName, reaction) => updateTrip(tripId, { wishes: (state.trips.find((trip) => trip.id === tripId)?.wishes ?? []).map((item) => { if (item.id !== wishId) return item; const reactions = { ...(item.reactions ?? {}) }; if (reaction) reactions[voterId] = { displayName, reaction }; else delete reactions[voterId]; return { ...item, reactions }; }) }), removeWish: (tripId, wishId) => updateTrip(tripId, { wishes: (state.trips.find((trip) => trip.id === tripId)?.wishes ?? []).filter((item) => item.id !== wishId) }), moveWishToPlan: (tripId, wishId) => { const wish = state.trips.find((trip) => trip.id === tripId)?.wishes.find((item) => item.id === wishId); if (wish) updateTrip(tripId, { activities: [...(state.trips.find((trip) => trip.id === tripId)?.activities ?? []), { id: uid(), title: wish.name, date: '', startTime: '', location: wish.location, note: wish.note }], wishes: (state.trips.find((trip) => trip.id === tripId)?.wishes ?? []).filter((item) => item.id !== wishId) }); },
     setMemoryCaption: (tripId, memoryId, caption) => {
       const trimmed = caption.slice(0, 180);

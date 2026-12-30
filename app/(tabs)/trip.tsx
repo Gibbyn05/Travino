@@ -689,7 +689,7 @@ function Packing({ onRemove, onOpenPlan, onComplete }: { onRemove: (id: string) 
     const existing = new Set(selectedTrip.packing.map((item) => item.title.trim().toLowerCase()));
     const fresh = items.filter(([item]) => !existing.has(item.toLowerCase()));
     if (!fresh.length) return;
-    updateTrip(selectedTrip.id, { packing: [...selectedTrip.packing, ...fresh.map(([item, itemCategory], index) => ({ id: `packing-${Date.now()}-${index}`, title: item, category: itemCategory, done: false }))] });
+    updateTrip(selectedTrip.id, { packing: [...selectedTrip.packing, ...fresh.map(([item, itemCategory], index) => ({ id: `packing-${Date.now()}-${index}`, title: item, category: itemCategory, done: false, visibility: 'private' as const, createdBy: currentUserId || undefined }))] });
   };
   return <View style={s.tripSectionContent}>
     {!total ? <View style={s.packingStart}>
