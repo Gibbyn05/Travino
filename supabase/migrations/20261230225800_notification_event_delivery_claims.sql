@@ -1,4 +1,4 @@
--- Local-only delivery claim for packing notification events.
+-- Delivery claim for packing notification events.
 -- A short lease prevents concurrent workers from delivering the same event
 -- while allowing a crashed worker to be recovered after the lease expires.
 alter table public.notification_events

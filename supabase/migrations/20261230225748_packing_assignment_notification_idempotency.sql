@@ -1,4 +1,4 @@
--- Local draft only. This migration makes the legacy direct packing notification
+-- This migration makes the legacy direct packing notification
 -- path converge on the canonical notification_events pipeline.
 alter table public.notification_events
   add column if not exists packing_item_id text,

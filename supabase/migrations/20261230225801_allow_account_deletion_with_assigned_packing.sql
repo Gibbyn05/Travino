@@ -1,5 +1,4 @@
--- Not applied remotely yet. Apply together with the packing assignment migrations.
--- Without it, an account with an assigned packing item cannot be deleted.
+-- Without this, an account with an assigned packing item cannot be deleted.
 create or replace function public.enforce_shared_trip_packing_update()
 returns trigger
 language plpgsql
