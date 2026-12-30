@@ -4,6 +4,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { router } from 'expo-router';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { TripDatesSheet } from '@/src/trip-dates-sheet';
+import { CapybaraLoader } from '@/src/capybara-loader';
 import { CapybaraMoment, DestinationCover, EmptyMoment, PrimaryButton } from '@/src/ui';
 import { colors, fonts } from '@/src/theme';
 import { Trip, useTravel } from '@/src/store';
@@ -23,7 +24,7 @@ export default function CountdownScreen() {
     setSelectedTripId(target.id);
     router.push({ pathname: '/trip', params: { tab: tab ?? '', activityIntent: addActivity ? String(Date.now()) : '' } } as never);
   };
-  if (!ready) return <View style={s.loading}><CapybaraMoment size={66}/><Text style={s.body}>Opening your trip…</Text></View>;
+  if (!ready) return <View style={s.loading}><CapybaraLoader size={66}/><Text style={s.body}>Opening your trip…</Text></View>;
   if (!trip) return <ScrollView style={s.page} contentContainerStyle={s.emptyContent}>
     <Text accessibilityRole="header" style={s.pageTitle}>Days</Text>
     <EmptyMoment title={undated ? 'When are you going?' : 'Where next?'} copy={undated ? undated.title : 'Start with a destination.'} actionTitle={undated ? 'Add travel dates' : 'Plan a trip'} icon={undated ? 'calendar-outline' : 'add'} onPress={() => undated ? setDatesOpen(true) : router.push('/new-trip' as never)}/>

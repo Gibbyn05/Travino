@@ -20,6 +20,25 @@ const CACHE_KEY = '@travino/revenuecat-entitlement-v1';
 let purchasesModule: typeof import('react-native-purchases') | null = null;
 let configured = false;
 
+function logRevenueCatFailure(context: string, error: unknown) {
+  if (!__DEV__) return;
+  const value = error as { code?: unknown; underlyingErrorMessage?: unknown; message?: unknown } | null;
+  const sanitize = (input: unknown) => String(input ?? '').replace(/https?:\/\/\S+/gi, '[url]').replace(/[\r\n]+/g, ' ').slice(0, 180);
+  console.error(`[RevenueCat] ${context}`, { code: sanitize(value?.code), underlyingErrorMessage: sanitize(value?.underlyingErrorMessage), message: sanitize(value?.message) });
+}
+
+function logRevenueCatOfferingDiagnostics(offerings: PurchasesOfferings) {
+  if (!__DEV__) return;
+  const packages = offerings.current?.availablePackages ?? [];
+  const key = apiKeyForPlatform();
+  const keyType = key.startsWith('test_') ? 'test-store' : key.startsWith('appl_') ? 'production-ios' : 'configured-key';
+  console.info('[RevenueCat] offerings loaded', {
+    keyType,
+    packageIdentifiers: packages.map((item) => item.identifier).slice(0, 12),
+    productIdentifiers: packages.map((item) => item.product.identifier).slice(0, 12),
+  });
+}
+
 function getPurchasesModule() {
   if (Platform.OS === 'web') return null;
   // Expo Go includes the JS package but does not expose the native store. Do
@@ -42,9 +61,14 @@ export function configureRevenueCat() {
   const apiKey = apiKeyForPlatform();
   if (!module || !apiKey) return false;
   if (configured) return true;
-  module.default.configure({ apiKey } as Parameters<typeof module.default.configure>[0]);
-  configured = true;
-  return true;
+  try {
+    module.default.configure({ apiKey } as Parameters<typeof module.default.configure>[0]);
+    configured = true;
+    return true;
+  } catch (error) {
+    logRevenueCatFailure('configure failed', error);
+    return false;
+  }
 }
 
 export function isRevenueCatAvailable() {
@@ -124,7 +148,14 @@ export async function logOutRevenueCat() {
 export async function getRevenueCatOfferings(): Promise<PurchasesOfferings | null> {
   const module = getPurchasesModule();
   if (!module || !configureRevenueCat()) return null;
-  try { return await module.default.getOfferings(); } catch { return null; }
+  try {
+    const offerings = await module.default.getOfferings();
+    logRevenueCatOfferingDiagnostics(offerings);
+    return offerings;
+  } catch (error) {
+    logRevenueCatFailure('getOfferings failed', error);
+    return null;
+  }
 }
 
 export function packageForId(packages: PurchasesPackage[], id: RevenueCatPackageId) {

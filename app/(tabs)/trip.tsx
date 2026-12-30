@@ -3,18 +3,21 @@ import { Ionicons } from '@expo/vector-icons';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { router, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { ActivityIndicator, Alert, Image, Pressable, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { AutocompleteField, DateField, Field, Sheet } from '@/src/forms';
 import { Avatar, Card, DestinationCover, EmptyMoment, PageTitle, PrimaryButton, Section } from '@/src/ui';
 import { colors, fonts } from '@/src/theme';
 
 const TRIP_EMPTY_ILLUSTRATION = require('@/assets/images/travino-capybara-trip.png');
 import { TripDatesSheet } from '@/src/trip-dates-sheet';
-import { TripDetailsSheet } from '@/src/trip-details-sheet';
+import { TripDetailsErrorBoundary, TripDetailsSheet } from '@/src/trip-details-sheet';
 import { useTravel, WishReaction } from '@/src/store';
 import { fetchWeather, Weather } from '@/src/weather';
 import { destinationToday, tripForecastDayLabel, tripWeatherPlan } from '@/src/trip-weather';
 import { activitySuggestionsForDestination, packingCategorySuggestions, packingSuggestions, suggestedPackingCategory, wishSuggestions } from '@/src/suggestions';
-import { inviteUrl } from '@/src/invites';
+import * as Crypto from 'expo-crypto';
+import { createSharedTripInvite, syncCanonicalTrip } from '@/src/shared-trips';
+import { inviteWebUrl } from '@/src/invite-links';
 import { ensureGuestIdentity, supabase } from '@/src/lib/supabase';
 import { departureReminderForTrip, sendTripNotification } from '@/src/notifications';
 import { formatDate, formatJournalDate, formatTripDates, isGroupTrip } from '@/src/dates';
@@ -29,7 +32,7 @@ import { activityDraftFor, emptyActivityDraft, type ActivityDraft } from '@/src/
 import { useActivityDrafts } from '@/src/activity-draft-provider';
 export default function TripScreen() {
   const router = useRouter();
-  const { selectedTrip } = useTravel();
+  const { selectedTrip, profileName, profilePhoto, updateTrip } = useTravel();
   const { notice, undo, removeActivity, removePacking } = useTripUndo();
   const { tab: requestedTab, activityIntent } = useLocalSearchParams<{ tab?: string; activityIntent?: string }>();
   const [tab, setTab] = useState<TripSection>('Overview');
@@ -60,10 +63,24 @@ export default function TripScreen() {
   if (!selectedTrip) return <Empty/>;
   if (!sectionsReady) return <View style={[s.page, { justifyContent: 'center' }]}><ActivityIndicator accessibilityLabel="Opening trip" color={colors.blue}/></View>;
   const invite = async () => {
-    const base = process.env.EXPO_PUBLIC_APP_URL || 'https://travino-git-main-gibbyn05s-projects.vercel.app';
     const owner = await ensureGuestIdentity().catch(() => null);
-    const link = inviteUrl(selectedTrip, base, owner?.id);
-    return Share.share({ message: `Join ${selectedTrip.title} in Travino:\n${link}` });
+    if (!owner) {
+      Alert.alert('Sign in to share', 'Your account needs to be connected before you can invite someone to this trip.');
+      return;
+    }
+    try {
+      await syncCanonicalTrip(selectedTrip, owner.id);
+      const token = `${Crypto.randomUUID()}${Crypto.randomUUID()}`.replace(/-/g, '');
+      const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+      await createSharedTripInvite(selectedTrip.id, token, expiresAt);
+      updateTrip(selectedTrip.id, {
+        sharedTripId: selectedTrip.id,
+        sharedMembers: [{ accountId: owner.id, displayName: profileName || 'You', avatarUrl: profilePhoto, role: 'owner' }],
+      });
+      return Share.share({ message: `Join ${selectedTrip.title} in Travino:\n${inviteWebUrl(token)}` });
+    } catch (error: any) {
+      Alert.alert('Could not create invite', error?.message || 'Try again when you are online.');
+    }
   };
   const isOverview = tab === 'Overview';
   const openTab = (nextTab: TripSection, addActivity = false) => {
@@ -71,7 +88,7 @@ export default function TripScreen() {
     rememberSection(selectedTrip.id, nextTab);
     scroll.current?.scrollTo({ y: 0, animated: false });
   };
-  return <View style={s.page}><ScrollView ref={scroll} style={s.page} contentContainerStyle={s.content}>
+  return <SafeAreaView style={s.page} edges={['top']}><ScrollView ref={scroll} style={s.page} contentContainerStyle={[s.content, { paddingTop: 16 }]}>
     {isOverview ? <PageTitle eyebrow={`${selectedTrip.city}, ${selectedTrip.country}`}>{selectedTrip.title}</PageTitle>
       : <View style={s.compactTripHeader}><Pressable accessibilityRole="button" accessibilityLabel="Open trip overview" onPress={() => openTab('Overview')} style={({ pressed }) => [s.compactOverviewLink, pressed && s.pressed]}>
         <DestinationCover country={selectedTrip.country} uri={selectedTrip.coverImage} style={s.compactTripImage} imageStyle={s.compactTripImage}/>
@@ -86,13 +103,28 @@ export default function TripScreen() {
     {extraTripTabs.includes(tab) && <Pressable accessibilityRole="button" accessibilityLabel="Back to More" onPress={() => openTab('More')} style={s.moreBack}><Ionicons name="chevron-back" size={20} color={colors.blue}/><Text style={s.overviewLinkText}>Back to More</Text></Pressable>}
     {tab === 'More' && <More onOpen={openTab} onOpenExpenses={() => router.push({ pathname: '/trip-expenses', params: { tripId: selectedTrip.id } } as never)}/>}
     {tab === 'Overview' && <Overview key={`overview-${selectedTrip.id}`} onNext={(target) => openTab(target === 'add-activity' ? 'Plan' : target, target === 'add-activity')} onOpenPlan={() => openTab('Plan')} onEditDates={() => setDatesOpen(true)} onEditDetails={() => setDetailsOpen(true)} onInvite={invite} onOpenAddFriend={() => setAddFriendOpen(true)}/>}{tab === 'Plan' && <Plan key={`plan-${selectedTrip.id}`} onRemove={removeActivity} onOpenPacking={() => openTab('Packing')} onFirstSaved={revealNextStep} initiallyOpen={startActivity} onOpened={() => setStartActivity(false)}/>}{tab === 'Activities' && <ThingsToDo onOpen={(activity) => { router.push({ pathname: '/activity-browser', params: { activity, city: selectedTrip.city, country: selectedTrip.country } }); }} />}{tab === 'Packing' && <Packing onRemove={removePacking} onOpenPlan={() => openTab('Plan')} onComplete={revealNextStep}/>}{tab === 'Wishlist' && <Wishes/>}{tab === 'Memories' && <Memories/>}
-    {detailsOpen && <TripDetailsSheet key={`details-${selectedTrip.id}`} trip={selectedTrip} onClose={() => setDetailsOpen(false)}/>}
+    {detailsOpen && (
+      <TripDetailsErrorBoundary onClose={() => setDetailsOpen(false)}>
+        <TripDetailsSheet key={`details-${selectedTrip.id}`} trip={selectedTrip} onClose={() => setDetailsOpen(false)}/>
+      </TripDetailsErrorBoundary>
+    )}
     {datesOpen && <TripDatesSheet key={`dates-${selectedTrip.id}`} trip={selectedTrip} onClose={() => setDatesOpen(false)}/>}
-    <AddTripFriendSheet visible={addFriendOpen} onClose={() => setAddFriendOpen(false)} tripId={selectedTrip.id} tripTitle={selectedTrip.title} existingNames={selectedTrip.members}/>
-  </ScrollView><UndoNotice notice={notice} onUndo={undo}/></View>;
+    <AddTripFriendSheet visible={addFriendOpen} onClose={() => setAddFriendOpen(false)} tripId={selectedTrip.id} tripTitle={selectedTrip.title} existingNames={memberDisplayNames(selectedTrip.members)}/>
+  </ScrollView><UndoNotice notice={notice} onUndo={undo}/></SafeAreaView>;
 }
 
 type TripFriend = { profile_id: string; display_name: string; status: string };
+function memberDisplayNames(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.map((member) => {
+    if (typeof member === 'string') return member.trim();
+    if (member && typeof member === 'object') {
+      const row = member as { display_name?: unknown; name?: unknown };
+      return String(row.display_name ?? row.name ?? '').trim();
+    }
+    return '';
+  }).filter(Boolean);
+}
 function InviteButton({ onPress }: { onPress: () => void }) {
   return <Pressable accessibilityRole="button" accessibilityLabel="Invite to trip" onPress={onPress} style={({ pressed }) => [s.inviteShortcut, pressed && s.pressed]}><Ionicons name="person-add-outline" size={17} color={colors.blue}/><Text style={s.inviteShortcutText}>Invite</Text></Pressable>;
 }
@@ -100,11 +132,13 @@ function InviteButton({ onPress }: { onPress: () => void }) {
 function TripCompanions({ onInvite }: { onInvite: () => void }) {
   const { selectedTrip, profileName, profilePhoto } = useTravel();
   if (!selectedTrip) return null;
-  const people = [profileName || 'You', ...selectedTrip.members];
+  const people = selectedTrip.sharedMembers?.length
+    ? selectedTrip.sharedMembers.map((member) => ({ id: member.accountId, name: String(member.displayName || 'Traveler').trim() || 'Traveler', image: member.avatarUrl ? { uri: member.avatarUrl } : undefined }))
+    : [{ id: 'owner', name: profileName || 'You', image: profilePhoto ? { uri: profilePhoto } : undefined }, ...memberDisplayNames(selectedTrip.members).map((name, index) => ({ id: `legacy-${index}`, name, image: undefined }))];
   return <View style={s.tripCompanions}>
     <View style={s.companionSummary}>
-      <View style={s.companionAvatars}>{people.slice(0, 2).map((name, index) => <View key={`${name}-${index}`} style={s.companionAvatar}>{index === 0 && profilePhoto ? <Image accessibilityLabel={`${name} profile photo`} source={{ uri: profilePhoto }} style={s.companionAvatarPhoto}/> : <Text style={s.companionInitial}>{name.slice(0, 1).toUpperCase()}</Text>}</View>)}</View>
-      <Text style={s.companionLabel}>{selectedTrip.members.length ? 'Travellers' : 'Just you'}</Text>
+      <View style={s.companionAvatars}>{people.slice(0, 2).map((person) => <View key={person.id} style={s.companionAvatar}>{person.image ? <Image accessibilityLabel={`${person.name} profile photo`} source={person.image} style={s.companionAvatarPhoto}/> : <Text style={s.companionInitial}>{person.name.slice(0, 1).toUpperCase()}</Text>}</View>)}</View>
+      <Text style={s.companionLabel}>{people.length > 1 ? 'Travellers' : 'Just you'}</Text>
     </View>
     <InviteButton onPress={onInvite}/>
   </View>;
@@ -293,7 +327,7 @@ function Overview({ onNext, onOpenPlan, onEditDates, onEditDetails, onInvite, on
       <Pressable accessibilityRole="button" accessibilityLabel="Trip details" accessibilityState={{ expanded: detailsExpanded }} aria-expanded={detailsExpanded} onPress={() => setDetailsExpanded(value => !value)} style={({ pressed }) => [s.overviewDetailsButton, pressed && s.pressed]}>
         <View style={s.overviewDetailsIcon}><Ionicons name="options-outline" size={23} color={colors.blue}/></View><Text style={s.overviewDetailsTitle}>Trip details</Text><Ionicons name={detailsExpanded ? 'chevron-up' : 'chevron-down'} size={21} color={colors.muted}/>
       </Pressable>
-      {detailsExpanded && <OverviewDetails onEditDates={onEditDates} onEditDetails={onEditDetails} onInvite={onInvite} onOpenAddFriend={onOpenAddFriend}/>}
+      {detailsExpanded && <TripDetailsErrorBoundary onClose={() => setDetailsExpanded(false)} fallback={<View style={s.overviewDetailsContent}><Card style={s.overviewSettings}><Text style={s.copy}>Trip details could not be shown. Your trip is still safe.</Text><PrimaryButton title="Close" icon="close" onPress={() => setDetailsExpanded(false)}/></Card></View>}><OverviewDetails onEditDates={onEditDates} onEditDetails={onEditDetails} onInvite={onInvite} onOpenAddFriend={onOpenAddFriend}/></TripDetailsErrorBoundary>}
     </View>
   </>;
 }
@@ -302,6 +336,9 @@ function OverviewDetails({ onEditDates, onEditDetails, onInvite, onOpenAddFriend
   const { selectedTrip, tripRemindersEnabled, setTripRemindersEnabled } = useTravel();
   const weatherState = useWeather(selectedTrip?.city || '', selectedTrip?.country || '');
   if (!selectedTrip) return null;
+  const travellers = selectedTrip.sharedMembers?.length
+    ? selectedTrip.sharedMembers.filter((member) => member?.accountId).map((member) => ({ id: String(member.accountId), name: String(member.displayName || 'Traveler').trim() || 'Traveler', image: member.avatarUrl ? { uri: member.avatarUrl } : undefined, role: member.role }))
+    : memberDisplayNames(selectedTrip.members).map((name, index) => ({ id: `legacy-${index}`, name: String(name || 'Traveler').trim() || 'Traveler' }));
   const reminder = departureReminderForTrip(selectedTrip);
   return <View style={s.overviewDetailsContent}>
     <Card style={s.overviewSettings}>
@@ -313,7 +350,7 @@ function OverviewDetails({ onEditDates, onEditDetails, onInvite, onOpenAddFriend
     <TravelInfo country={selectedTrip.country} city={selectedTrip.city} tripStartDate={selectedTrip.startDate} destinationTimeZone={selectedTrip.destinationTimeZone}/>
     <Section title="Travellers">
       <Card style={s.overviewSettings}>
-        {isGroupTrip(selectedTrip.members) && <View style={s.overviewMembers}>{selectedTrip.members.map(member => <View key={member} style={s.overviewMember}><Avatar name={member}/><Text style={s.overviewSettingText}>{member}</Text></View>)}</View>}
+        {travellers.length > 0 && <View style={s.overviewMembers}>{travellers.map((member) => <View key={member.id} style={s.overviewMember}><Avatar name={member.name} image={member.image}/><View style={{ flex: 1 }}><Text style={s.overviewSettingText}>{member.name}</Text>{'role' in member && <Text style={s.overviewActivityMeta}>{member.role === 'owner' ? 'Owner' : 'Member'}</Text>}</View></View>)}</View>}
         <Pressable accessibilityRole="button" accessibilityLabel="Invite travellers" onPress={onInvite} style={s.overviewSettingRow}><Ionicons name="person-add-outline" size={21} color={colors.blue}/><Text style={s.overviewSettingText}>Invite travellers</Text><Ionicons name="arrow-forward" size={18} color={colors.muted}/></Pressable>
         <Pressable accessibilityRole="button" accessibilityLabel="Add a friend" onPress={onOpenAddFriend} style={s.overviewSettingRow}><Ionicons name="people-outline" size={21} color={colors.blue}/><Text style={s.overviewSettingText}>Add a friend</Text><Ionicons name="chevron-forward" size={18} color={colors.muted}/></Pressable>
       </Card>
@@ -529,6 +566,8 @@ const packingCategories = [
   { name: 'Clothing', icon: 'shirt-outline' }, { name: 'Shoes', icon: 'walk-outline' }, { name: 'Toiletries', icon: 'water-outline' }, { name: 'Beach & sun', icon: 'sunny-outline' },
   { name: 'Electronics', icon: 'flash-outline' }, { name: 'Documents', icon: 'document-text-outline' }, { name: 'Health', icon: 'medkit-outline' }, { name: 'Other', icon: 'ellipsis-horizontal' },
 ];
+const PACKING_MEMORY_ILLUSTRATION = require('@/assets/images/travino-capybara-trip.png');
+const PACKING_WISHLIST_ILLUSTRATION = require('@/assets/images/travino-capybara-friends.png');
 function weatherPackingSuggestions(weather: Weather | null) {
   if (!weather) return [];
   const forecast = weather.forecast || [];
@@ -541,15 +580,26 @@ function weatherPackingSuggestions(weather: Weather | null) {
   if (lowest <= 12 || icons.includes('snow-outline')) suggested.push(['Warm layer', 'Clothing']);
   return suggested;
 }
+function assignedPackingName(item: { assignedTo?: string; person?: string }, members: Array<{ id: string; name: string }>) {
+  if (item.assignedTo) return members.find((member) => member.id === item.assignedTo)?.name || 'Traveler';
+  if (!item.person) return '';
+  const member = members.find((candidate) => candidate.id === item.person || candidate.name === item.person);
+  if (member) return member.name;
+  return /^[0-9a-f]{8}-[0-9a-f-]{27,}$/i.test(item.person) ? 'Traveler' : item.person;
+}
 function Packing({ onRemove, onOpenPlan, onComplete }: { onRemove: (id: string) => void; onOpenPlan: () => void; onComplete: () => void }) {
   const { selectedTrip, addPacking, togglePacking, updateTrip } = useTravel();
+  const [currentUserId, setCurrentUserId] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
   const [title, setTitle] = useState('');
   const [category, setCategory] = useState('');
   const [person, setPerson] = useState('');
+  const [personId, setPersonId] = useState('');
+  const [shareWithTrip, setShareWithTrip] = useState(false);
   const [details, setDetails] = useState(false);
   const [showWeatherSuggestions, setShowWeatherSuggestions] = useState(false);
   const { weather, loading: weatherLoading, error: weatherError } = useWeather(selectedTrip?.city || '', selectedTrip?.country || '');
+  useEffect(() => { let active = true; void ensureGuestIdentity().then((user) => { if (active) setCurrentUserId(user?.id ?? null); }).catch(() => undefined); return () => { active = false; }; }, []);
   const allPacked = Boolean(selectedTrip?.packing.length && selectedTrip.packing.every(item => item.done));
   const wasPacked = useRef(allPacked);
   useEffect(() => { if (allPacked && !wasPacked.current) onComplete(); wasPacked.current = allPacked; }, [allPacked, onComplete]);
@@ -558,8 +608,18 @@ function Packing({ onRemove, onOpenPlan, onComplete }: { onRemove: (id: string) 
   const packed = selectedTrip.packing.filter((item) => item.done).length;
   const progress = total ? Math.round(packed / total * 100) : 0;
   const resolvedCategory = category || suggestedPackingCategory(title) || 'Other';
-  const openItem = () => { setTitle(''); setCategory(''); setPerson(''); setDetails(false); setOpen(true); };
-  const memberSuggestions = selectedTrip.members.map((name) => ({ label: name, value: name }));
+  const openItem = () => { setTitle(''); setCategory(''); setPerson(''); setPersonId(''); setShareWithTrip(false); setDetails(false); setOpen(true); };
+  const memberOptions = (selectedTrip.sharedMembers?.length
+    ? selectedTrip.sharedMembers.map((member) => ({ id: member.accountId, name: String(member.displayName || 'Traveler').trim() || 'Traveler', role: member.role }))
+    : memberDisplayNames(selectedTrip.members).map((name, index) => ({ id: selectedTrip.memberAccountIds?.[name] || `legacy:${index}`, name, role: 'member' as const })))
+    .filter((member) => member.id && !member.id.startsWith('legacy:'));
+  const nameCounts = memberOptions.reduce<Record<string, number>>((all, member) => ({ ...all, [member.name]: (all[member.name] || 0) + 1 }), {});
+  const memberSuggestions = memberOptions.map((member, index) => ({
+    label: nameCounts[member.name] > 1 ? `${member.name} · traveller ${index + 1}` : member.name,
+    value: `member:${member.id}`,
+    detail: member.role === 'owner' ? 'Owner' : 'Member',
+  }));
+  const packingMembers = memberOptions.map((member) => ({ id: member.id, name: member.name }));
   const weatherSuggestions = weatherPackingSuggestions(weather).filter(([item]) => !selectedTrip.packing.some((packed) => packed.title.toLowerCase() === item.toLowerCase()));
   const groups = selectedTrip.packing.reduce<Record<string, typeof selectedTrip.packing>>((all, item) => {
     const key = item.category || 'Other';
@@ -574,13 +634,10 @@ function Packing({ onRemove, onOpenPlan, onComplete }: { onRemove: (id: string) 
   const save = () => {
     if (!title.trim()) return;
     const cleanTitle = title.trim();
-    const recipientId = selectedTrip.memberAccountIds?.[person.trim()];
-    addPacking(selectedTrip.id, { title: cleanTitle, category: resolvedCategory, person: person.trim() });
+    const recipientId = shareWithTrip ? personId || undefined : undefined;
+    addPacking(selectedTrip.id, { title: cleanTitle, category: resolvedCategory, person: shareWithTrip ? person.trim() : undefined, assignedTo: recipientId, visibility: shareWithTrip ? 'shared' : 'private' });
     setOpen(false);
-    setTitle(''); setCategory(''); setPerson(''); setDetails(false);
-    if (recipientId) sendTripNotification({ event: 'packing_assigned', tripId: selectedTrip.id, tripTitle: selectedTrip.title, recipientId, itemTitle: cleanTitle }).then((result) => {
-      if (!result.pushSent) Alert.alert('Packing item saved', 'The item was assigned, but your travel companion may need to enable push notifications.');
-    }).catch((error: any) => Alert.alert('Packing item saved', `The assignment was saved, but the notification could not be sent. ${error?.message || ''}`));
+    setTitle(''); setCategory(''); setPerson(''); setPersonId(''); setShareWithTrip(false); setDetails(false);
   };
   const addItems = (items: [string, string][]) => {
     const existing = new Set(selectedTrip.packing.map((item) => item.title.trim().toLowerCase()));
@@ -604,10 +661,10 @@ function Packing({ onRemove, onOpenPlan, onComplete }: { onRemove: (id: string) 
     </View>
     <View style={s.stack}>{orderedGroups.map(([group, items]) => <View key={group} style={s.packGroup}>
       <Text style={s.packGroupTitle}>{group}</Text>
-      {items.map((item) => <View key={item.id} style={s.packingRow}>
-        <Pressable accessibilityRole="checkbox" accessibilityLabel={item.title} accessibilityState={{ checked: item.done }} aria-checked={item.done} onPress={() => togglePacking(selectedTrip.id, item.id)} style={({ pressed }) => [s.packingCheck, pressed && s.pressed]}>
+      {items.slice().sort((left, right) => Number(left.done) - Number(right.done)).map((item) => <View key={item.id} style={s.packingRow}>
+        <Pressable accessibilityRole="checkbox" accessibilityLabel={item.title} accessibilityState={{ checked: item.done, disabled: Boolean(item.assignedTo && item.assignedTo !== currentUserId) }} aria-checked={item.done} onPress={() => togglePacking(selectedTrip.id, item.id)} style={({ pressed }) => [s.packingCheck, pressed && s.pressed, item.assignedTo && item.assignedTo !== currentUserId && s.packingCheckDisabled]}>
           <Ionicons name={item.done ? 'checkmark-circle' : 'ellipse-outline'} size={28} color={item.done ? colors.teal : colors.muted}/>
-          <View style={s.packingItemCopy}><Text style={[s.packingItemTitle, item.done && s.done]}>{item.title}</Text>{Boolean(item.person) && <Text style={s.packingPerson}>{item.person}</Text>}</View>
+          <View style={s.packingItemCopy}><Text style={[s.packingItemTitle, item.done && s.done]}>{item.title}</Text>{Boolean(item.assignedTo || item.person) && <Text style={s.packingPerson}>{assignedPackingName(item, packingMembers)}</Text>}</View>
         </Pressable>
         <Pressable accessibilityRole="button" accessibilityLabel={`Remove ${item.title}`} onPress={() => onRemove(item.id)} style={({ pressed }) => [s.packingRemove, pressed && s.pressed]}><Ionicons name="close" size={20} color={colors.muted}/></Pressable>
       </View>)}
@@ -623,7 +680,8 @@ function Packing({ onRemove, onOpenPlan, onComplete }: { onRemove: (id: string) 
       <Pressable accessibilityRole="button" accessibilityState={{ expanded: details }} onPress={() => setDetails(!details)} style={s.packingDetailsToggle}><Text style={s.packingLinkText}>Details</Text><Ionicons name={details ? 'chevron-up' : 'chevron-down'} color={colors.blue} size={20}/></Pressable>
       {details && <View style={s.packingDetails}>
         <View style={s.categoryPicker}><Text style={s.categoryPickerLabel}>Category</Text><View style={s.categoryOptions}>{packingCategories.map((item) => <Pressable key={item.name} accessibilityRole="button" accessibilityState={{ selected: resolvedCategory === item.name }} onPress={() => setCategory(item.name)} style={[s.categoryOption, resolvedCategory === item.name && s.categoryOptionSelected]}><Ionicons name={item.icon as any} size={18} color={resolvedCategory === item.name ? colors.blue : colors.muted}/><Text style={[s.categoryOptionText, resolvedCategory === item.name && s.categoryOptionTextSelected]}>{item.name}</Text></Pressable>)}</View></View>
-        {isGroupTrip(selectedTrip.members) && <AutocompleteField value={person} onChangeText={setPerson} placeholder="Assigned to (optional)" suggestions={memberSuggestions} showSuggestionsOnFocus/>}
+        {memberOptions.length > 1 && <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: shareWithTrip }} onPress={() => { setShareWithTrip((value) => !value); if (shareWithTrip) { setPerson(''); setPersonId(''); } }} style={s.packingShareToggle}><Ionicons name={shareWithTrip ? 'checkbox' : 'square-outline'} size={22} color={shareWithTrip ? colors.blue : colors.muted}/><View style={{ flex: 1 }}><Text style={s.packingLinkText}>Share with trip</Text><Text style={s.packingActivityNote}>Shared items are visible to active trip members.</Text></View></Pressable>}
+        {shareWithTrip && memberOptions.length > 1 && <AutocompleteField value={person} onChangeText={(value) => { setPerson(value); setPersonId(''); }} onPick={(suggestion) => { const option = memberOptions.find((member) => `member:${member.id}` === suggestion.value); if (option) { setPerson(option.name); setPersonId(option.id); } }} placeholder="Assigned to (optional)" suggestions={memberSuggestions} showSuggestionsOnFocus/>}
       </View>}
       <PrimaryButton title="Add item" icon="checkmark" onPress={save} disabled={!title.trim()}/>
     </Sheet>
@@ -731,11 +789,11 @@ function Wishes() {
         {voters.length ? <Text style={s.voterNames}>{voters.map((voter) => `${voter.displayName}: ${voter.reaction}`).join('  ·  ')}</Text> : <Text style={s.voterNames}>No reactions yet</Text>}
       </Card>;
     })}</View>
-    {!selectedTrip.wishes.length ? <EmptyMoment compact title="Keep a small shortlist" copy="Save a place or an experience you would like to try." actionTitle="Add first wish" icon="add" onPress={() => setOpen(true)}/> : <PrimaryButton title="Add another wish" onPress={() => setOpen(true)}/>}<View />
+    {!selectedTrip.wishes.length ? <EmptyMoment compact illustration={PACKING_WISHLIST_ILLUSTRATION} title="Keep a small shortlist" copy="Save a place or an experience you would like to try." actionTitle="Add first wish" icon="add" onPress={() => setOpen(true)}/> : <PrimaryButton title="Add another wish" onPress={() => setOpen(true)}/>}<View />
     <Sheet visible={open} title="New wish" onClose={() => setOpen(false)}><AutocompleteField value={name} onChangeText={setName} placeholder="Name" suggestions={wishSuggestions}/><Field value={category} onChangeText={setCategory} placeholder="Category, for example activity"/><Field value={location} onChangeText={setLocation} placeholder="Location (optional)"/><PrimaryButton title="Save wish" icon="checkmark" onPress={save} disabled={!name.trim()}/></Sheet>
   </Section>;
 }
-function Memories() { const { selectedTrip, addPhoto } = useTravel(); if (!selectedTrip) return null; return <Section title="Memories"><View style={s.gallery}>{selectedTrip.memories.map((item) => <View key={item.id} style={s.memory}><Image source={{ uri: item.image }} style={s.image}/><Text style={s.copy}>{formatJournalDate(item.date)}</Text></View>)}</View>{!selectedTrip.memories.length ? <EmptyMoment compact title="Save the good bits" copy="Choose a photo when there is a moment worth keeping." actionTitle="Choose first photo" icon="image-outline" onPress={() => addPhoto(selectedTrip.id)}/> : <PrimaryButton title="Choose another photo" icon="image-outline" onPress={() => addPhoto(selectedTrip.id)}/>}</Section>; }
+function Memories() { const { selectedTrip, addPhoto } = useTravel(); if (!selectedTrip) return null; return <Section title="Memories"><View style={s.gallery}>{selectedTrip.memories.map((item) => <View key={item.id} style={s.memory}><Image source={{ uri: item.image }} style={s.image}/><Text style={s.copy}>{formatJournalDate(item.date)}</Text></View>)}</View>{!selectedTrip.memories.length ? <EmptyMoment compact illustration={PACKING_MEMORY_ILLUSTRATION} title="Save the good bits" copy="Choose a photo when there is a moment worth keeping." actionTitle="Choose first photo" icon="image-outline" onPress={() => addPhoto(selectedTrip.id)}/> : <PrimaryButton title="Choose another photo" icon="image-outline" onPress={() => addPhoto(selectedTrip.id)}/>}</Section>; }
 const s = StyleSheet.create({
   tripTabs: { flexDirection: 'row', gap: 6, paddingTop: 20, paddingBottom: 18 },
   compactOverviewLink: { flex: 1, minWidth: 0, minHeight: 82, flexDirection: 'row', alignItems: 'center', gap: 10 },
@@ -899,13 +957,15 @@ Object.assign(s, StyleSheet.create({
   packingProgressTrack: { height: 10, borderRadius: 5, overflow: 'hidden', backgroundColor: '#FFFFFF' },
   packingProgressFill: { height: '100%', borderRadius: 5, backgroundColor: colors.teal },
   packingRow: { flexDirection: 'row', alignItems: 'center', borderRadius: 18, backgroundColor: colors.surface, borderColor: colors.border, borderWidth: 1, paddingRight: 4 },
-  packingCheck: { flex: 1, minWidth: 0, minHeight: 68, flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14 },
+  packingCheck: { flex: 1, minWidth: 0, minHeight: 68, flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14 }, packingCheckDisabled: { opacity: .55 },
   packingItemCopy: { flex: 1, minWidth: 0, gap: 4 },
   packingItemTitle: { color: colors.text, fontFamily: fonts.heading, fontSize: 19, lineHeight: 26, fontWeight: '700' },
   packingPerson: { color: colors.muted, fontSize: 16, lineHeight: 22 },
   packingRemove: { width: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
   packingDetailsToggle: { minHeight: 52, flexDirection: 'row', alignItems: 'center', gap: 8, alignSelf: 'flex-start', paddingHorizontal: 2 },
   packingDetails: { gap: 20, paddingBottom: 8 },
+  packingShareToggle: { minHeight: 52, flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 4 },
+  packingActivityNote: { color: colors.muted, fontSize: 12, lineHeight: 17, marginTop: 2 },
   weatherSuggestButton: { minHeight: 68, flexDirection: 'row', alignItems: 'center', gap: 11, borderRadius: 18, borderWidth: 1, borderColor: '#CBE4FF', backgroundColor: '#F7FBFF', padding: 12, marginTop: 16 },
   weatherSuggestDisabled: { opacity: .63 },
   weatherSuggestIcon: { width: 38, height: 38, borderRadius: 14, backgroundColor: colors.blueSoft, alignItems: 'center', justifyContent: 'center' },

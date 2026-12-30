@@ -1,13 +1,13 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AccessibilityInfo, ActivityIndicator, Animated, Easing, Image, KeyboardAvoidingView, PanResponder, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
-import { CapybaraMoment } from '@/src/ui';
+import { AccessibilityInfo, ActivityIndicator, Alert, Animated, Easing, Image, KeyboardAvoidingView, Modal, PanResponder, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import { colors, fonts } from '@/src/theme';
 import { Memory, MemoryLayout, Trip } from '@/src/store';
 import { formatJournalDate, parseTravelDate } from '@/src/dates';
 import { cacheMemoryImage } from '@/src/memory-image-cache';
 import { canUseStyle } from '@/src/lib/entitlements';
+import { canRemoveMemory, memoryRemovalPrompt, viewerStepIndex } from '@/src/memory-book-actions';
 
 const coverPalette = [
   { cover: '#29476D', shade: '#203B5D', ink: '#F9F0DB' },
@@ -17,6 +17,7 @@ const coverPalette = [
   { cover: '#B88135', shade: '#966A28', ink: '#FFF8E8' },
   { cover: '#317D7B', shade: '#286563', ink: '#F5FFFB' },
 ];
+const MEMORY_EMPTY_ILLUSTRATION = require('@/assets/images/travino-capybara-trip.png');
 
 type CoverArt = keyof typeof Ionicons.glyphMap;
 type BookPage = { id: string; pageIndex: number; day: string; place: string; memory?: Memory };
@@ -59,6 +60,7 @@ export function MemoryJournal({ trip, coverIndex, isPlus = true, isPublic, onAdd
   const [turnSnapshot, setTurnSnapshot] = useState<Spread | undefined>(undefined);
   const [captionEditorOpen, setCaptionEditorOpen] = useState(false);
   const [layoutEditing, setLayoutEditing] = useState(false);
+  const [viewerIndex, setViewerIndex] = useState<number | null>(null);
   const [open, setOpen] = useState(false);
   const openProgress = useRef(new Animated.Value(0)).current;
   const snapshotOpacity = useRef(new Animated.Value(1)).current;
@@ -67,6 +69,7 @@ export function MemoryJournal({ trip, coverIndex, isPlus = true, isPublic, onAdd
   const activeTurn = useRef<Animated.CompositeAnimation | null>(null);
   const dragStartOffset = useRef(0);
   const pages = useMemo(() => makeSpreads(trip), [trip]);
+  const viewerPhotos = useMemo(() => trip.memories.filter((memory) => Boolean(memory.thumbnail || memory.image)), [trip.memories]);
   const safePageIndex = Math.min(pageIndex, Math.max(pages.length - 1, 0));
   const current = pages[safePageIndex];
   const palette = journalPalette(coverIndex, isPlus);
@@ -199,6 +202,31 @@ export function MemoryJournal({ trip, coverIndex, isPlus = true, isPublic, onAdd
   const currentLabel = current ? `${current.left.day || current.right.day || 'A scrapbook page'}, ${Number(Boolean(current.left.memory)) + Number(Boolean(current.right.memory))} photos` : 'Journal with no memories yet';
   const addAfterCurrent = current?.right.memory ? current.right.pageIndex : current?.left.pageIndex;
 
+  const confirmRemoveMemory = useCallback((memoryId: string) => {
+    const prompt = memoryRemovalPrompt(readOnly);
+    if (!prompt) return;
+    const remove = () => removeMemory(memoryId);
+    if (Platform.OS === 'web') {
+      if (typeof globalThis.confirm === 'function' && globalThis.confirm(prompt)) remove();
+      return;
+    }
+    Alert.alert(prompt, 'This removes the photo from this memory book.', [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Remove', style: 'destructive', onPress: remove },
+    ]);
+  }, [readOnly, removeMemory]);
+
+  const viewerResponder = useMemo(() => PanResponder.create({
+    onStartShouldSetPanResponder: () => false,
+    onMoveShouldSetPanResponder: (_, gesture) => Math.abs(gesture.dx) > 12 && Math.abs(gesture.dx) > Math.abs(gesture.dy),
+    onPanResponderRelease: (_, gesture) => {
+      if (viewerIndex === null) return;
+      if (Math.abs(gesture.dx) < 40) return;
+      const next = viewerStepIndex(viewerIndex, viewerPhotos.length, gesture.dx < 0 ? 1 : -1);
+      if (next !== null) setViewerIndex(next);
+    },
+  }), [viewerIndex, viewerPhotos.length]);
+
   return <KeyboardAvoidingView style={journalStyles.page} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
     <Animated.View pointerEvents="none" style={[journalStyles.readerBackground, { backgroundColor: readerBackground, opacity: openProgress }]}/>
     <View style={journalStyles.header}>
@@ -212,8 +240,8 @@ export function MemoryJournal({ trip, coverIndex, isPlus = true, isPublic, onAdd
       <Animated.View style={[journalStyles.openBook, { width: spreadWidth, opacity: openProgress, transform: [{ scale: bookScale }] }]} accessibilityLabel={currentLabel} accessibilityRole="summary" {...responder.panHandlers}>
         <PageEdges side="left" count={safePageIndex}/><PageEdges side="right" count={Math.max(pages.length - safePageIndex - 1, 0)}/>
         <View style={journalStyles.viewport}>
-          <View style={journalStyles.spreadLayer}><JournalSpread spread={current} onSaveCaption={saveCaption} onSaveLayout={saveLayout} onRemoveMemory={removeMemory} onCaptionFocus={revealCaption} onCaptionEditingChange={setCaptionEditorOpen} layoutEditing={!readOnly && layoutEditing} readOnly={readOnly}/></View>
-          {turnSnapshot && <Animated.View pointerEvents="none" style={[journalStyles.turnSnapshotLayer, { opacity: snapshotOpacity, transform: [{ translateX: dragX }] }]}><FrozenJournalSpread spread={turnSnapshot} onSaveCaption={saveCaption} onSaveLayout={saveLayout} onRemoveMemory={removeMemory} onCaptionFocus={revealCaption} onCaptionEditingChange={setCaptionEditorOpen} layoutEditing={false} readOnly={readOnly}/></Animated.View>}
+          <View style={journalStyles.spreadLayer}><JournalSpread spread={current} onSaveCaption={saveCaption} onSaveLayout={saveLayout} onRemoveMemory={confirmRemoveMemory} onOpenViewer={(memoryId) => { const index = viewerPhotos.findIndex((memory) => memory.id === memoryId); if (index >= 0) setViewerIndex(index); }} onCaptionFocus={revealCaption} onCaptionEditingChange={setCaptionEditorOpen} layoutEditing={!readOnly && layoutEditing} readOnly={readOnly}/></View>
+          {turnSnapshot && <Animated.View pointerEvents="none" style={[journalStyles.turnSnapshotLayer, { opacity: snapshotOpacity, transform: [{ translateX: dragX }] }]}><FrozenJournalSpread spread={turnSnapshot} onSaveCaption={saveCaption} onSaveLayout={saveLayout} onRemoveMemory={confirmRemoveMemory} onOpenViewer={(memoryId) => { const index = viewerPhotos.findIndex((memory) => memory.id === memoryId); if (index >= 0) setViewerIndex(index); }} onCaptionFocus={revealCaption} onCaptionEditingChange={setCaptionEditorOpen} layoutEditing={false} readOnly={readOnly}/></Animated.View>}
         </View>
         {safePageIndex > 0 && <Pressable accessibilityRole="button" accessibilityLabel="Previous page" onPress={() => turn(-1)} hitSlop={8} style={[journalStyles.pageArrow, journalStyles.leftPageArrow]}><Ionicons name="chevron-back" size={18} color="#624B3A"/></Pressable>}
         {safePageIndex < pages.length - 1 && <Pressable accessibilityRole="button" accessibilityLabel="Next page" onPress={() => turn(1)} hitSlop={8} style={[journalStyles.pageArrow, journalStyles.rightPageArrow]}><Ionicons name="chevron-forward" size={18} color="#624B3A"/></Pressable>}
@@ -228,25 +256,32 @@ export function MemoryJournal({ trip, coverIndex, isPlus = true, isPublic, onAdd
       <Pressable accessibilityRole="button" accessibilityLabel="Add a photo after this spread" onPress={() => onAddMemory?.(addAfterCurrent)} style={journalStyles.toolButton}><Ionicons name="add" size={26} color={colors.blue}/></Pressable>
       <Pressable accessibilityRole="button" accessibilityLabel="Export memory book PDF, coming soon" onPress={() => { if (!isPlus) router.push({ pathname: '/premium', params: { after: 'tabs', reason: 'pdf-export' } } as never); }} style={journalStyles.exportPlaceholder}><Ionicons name="lock-closed-outline" size={15} color={colors.muted}/><Text style={journalStyles.exportTitle}>PDF</Text><Text style={journalStyles.exportCopy}>{isPlus ? 'Coming soon' : 'Pro · Coming soon'}</Text></Pressable>
     </View>}
+    <Modal visible={viewerIndex !== null} animationType="fade" presentationStyle="fullScreen" onRequestClose={() => setViewerIndex(null)}>
+      <View style={journalStyles.viewer} {...viewerResponder.panHandlers}>
+        <Pressable accessibilityRole="button" accessibilityLabel="Close photo viewer" onPress={() => setViewerIndex(null)} style={journalStyles.viewerClose}><Ionicons name="close" size={25} color="#FFFFFF"/></Pressable>
+        {viewerIndex !== null && viewerPhotos[viewerIndex] ? <Image accessibilityLabel="Memory photo" source={{ uri: viewerPhotos[viewerIndex].image }} resizeMode="contain" style={journalStyles.viewerImage}/> : null}
+        {viewerPhotos.length > 1 ? <Text style={journalStyles.viewerHint}>Swipe to browse · tap close to exit</Text> : null}
+      </View>
+    </Modal>
   </KeyboardAvoidingView>;
 }
 
-function JournalSpread({ spread, onSaveCaption, onSaveLayout, onRemoveMemory, onCaptionFocus, onCaptionEditingChange, layoutEditing, readOnly }: { spread?: Spread; onSaveCaption: (memoryId: string, caption: string) => void; onSaveLayout: (memoryId: string, layout: MemoryLayout) => void; onRemoveMemory: (memoryId: string) => void; onCaptionFocus: () => void; onCaptionEditingChange: (open: boolean) => void; layoutEditing: boolean; readOnly: boolean }) {
-  return <View style={journalStyles.spread}><ScrapPage side="left" page={spread?.left} onSaveCaption={onSaveCaption} onSaveLayout={onSaveLayout} onRemoveMemory={onRemoveMemory} onCaptionFocus={onCaptionFocus} onCaptionEditingChange={onCaptionEditingChange} layoutEditing={layoutEditing} readOnly={readOnly}/><View style={journalStyles.crease}/><ScrapPage side="right" page={spread?.right} onSaveCaption={onSaveCaption} onSaveLayout={onSaveLayout} onRemoveMemory={onRemoveMemory} onCaptionFocus={onCaptionFocus} onCaptionEditingChange={onCaptionEditingChange} layoutEditing={layoutEditing} readOnly={readOnly}/></View>;
+function JournalSpread({ spread, onSaveCaption, onSaveLayout, onRemoveMemory, onOpenViewer, onCaptionFocus, onCaptionEditingChange, layoutEditing, readOnly }: { spread?: Spread; onSaveCaption: (memoryId: string, caption: string) => void; onSaveLayout: (memoryId: string, layout: MemoryLayout) => void; onRemoveMemory: (memoryId: string) => void; onOpenViewer: (memoryId: string) => void; onCaptionFocus: () => void; onCaptionEditingChange: (open: boolean) => void; layoutEditing: boolean; readOnly: boolean }) {
+  return <View style={journalStyles.spread}><ScrapPage side="left" page={spread?.left} onSaveCaption={onSaveCaption} onSaveLayout={onSaveLayout} onRemoveMemory={onRemoveMemory} onOpenViewer={onOpenViewer} onCaptionFocus={onCaptionFocus} onCaptionEditingChange={onCaptionEditingChange} layoutEditing={layoutEditing} readOnly={readOnly}/><View style={journalStyles.crease}/><ScrapPage side="right" page={spread?.right} onSaveCaption={onSaveCaption} onSaveLayout={onSaveLayout} onRemoveMemory={onRemoveMemory} onOpenViewer={onOpenViewer} onCaptionFocus={onCaptionFocus} onCaptionEditingChange={onCaptionEditingChange} layoutEditing={layoutEditing} readOnly={readOnly}/></View>;
 }
 
 const FrozenJournalSpread = memo(JournalSpread);
 
-function ScrapPage({ side, page, onSaveCaption, onSaveLayout, onRemoveMemory, onCaptionFocus, onCaptionEditingChange, layoutEditing, readOnly }: { side: 'left' | 'right'; page?: BookPage; onSaveCaption: (memoryId: string, caption: string) => void; onSaveLayout: (memoryId: string, layout: MemoryLayout) => void; onRemoveMemory: (memoryId: string) => void; onCaptionFocus: () => void; onCaptionEditingChange: (open: boolean) => void; layoutEditing: boolean; readOnly: boolean }) {
+function ScrapPage({ side, page, onSaveCaption, onSaveLayout, onRemoveMemory, onOpenViewer, onCaptionFocus, onCaptionEditingChange, layoutEditing, readOnly }: { side: 'left' | 'right'; page?: BookPage; onSaveCaption: (memoryId: string, caption: string) => void; onSaveLayout: (memoryId: string, layout: MemoryLayout) => void; onRemoveMemory: (memoryId: string) => void; onOpenViewer: (memoryId: string) => void; onCaptionFocus: () => void; onCaptionEditingChange: (open: boolean) => void; layoutEditing: boolean; readOnly: boolean }) {
   const [size, setSize] = useState({ width: 0, height: 0 });
   return <View style={[journalStyles.paper, side === 'left' ? journalStyles.leftPaper : journalStyles.rightPaper]}>
     <View onLayout={(event) => setSize(event.nativeEvent.layout)} style={journalStyles.collageCanvas}>
-      {page?.memory ? <MemoryPhoto memory={page.memory} canvas={size} onSaveCaption={onSaveCaption} onSaveLayout={onSaveLayout} onRemoveMemory={onRemoveMemory} onCaptionFocus={onCaptionFocus} onCaptionEditingChange={onCaptionEditingChange} layoutEditing={layoutEditing} readOnly={readOnly}/> : <View style={journalStyles.blankPage}><CapybaraMoment size={48}/><Text style={journalStyles.blankCopy}>The next memory will start a fresh page.</Text></View>}
+      {page?.memory ? <MemoryPhoto memory={page.memory} canvas={size} onSaveCaption={onSaveCaption} onSaveLayout={onSaveLayout} onRemoveMemory={onRemoveMemory} onOpenViewer={onOpenViewer} onCaptionFocus={onCaptionFocus} onCaptionEditingChange={onCaptionEditingChange} layoutEditing={layoutEditing} readOnly={readOnly}/> : <View style={journalStyles.blankPage}><Image accessibilityLabel="Travino memory book capybara" source={MEMORY_EMPTY_ILLUSTRATION} resizeMode="contain" style={journalStyles.blankIllustration}/><Text style={journalStyles.blankCopy}>The next memory will start a fresh page.</Text></View>}
     </View>
   </View>;
 }
 
-function MemoryPhoto({ memory, canvas, onSaveCaption, onSaveLayout, onRemoveMemory, onCaptionFocus, onCaptionEditingChange, layoutEditing, readOnly }: { memory: Memory; canvas: { width: number; height: number }; onSaveCaption: (memoryId: string, caption: string) => void; onSaveLayout: (memoryId: string, layout: MemoryLayout) => void; onRemoveMemory: (memoryId: string) => void; onCaptionFocus: () => void; onCaptionEditingChange: (open: boolean) => void; layoutEditing: boolean; readOnly: boolean }) {
+function MemoryPhoto({ memory, canvas, onSaveCaption, onSaveLayout, onRemoveMemory, onOpenViewer, onCaptionFocus, onCaptionEditingChange, layoutEditing, readOnly }: { memory: Memory; canvas: { width: number; height: number }; onSaveCaption: (memoryId: string, caption: string) => void; onSaveLayout: (memoryId: string, layout: MemoryLayout) => void; onRemoveMemory: (memoryId: string) => void; onOpenViewer: (memoryId: string) => void; onCaptionFocus: () => void; onCaptionEditingChange: (open: boolean) => void; layoutEditing: boolean; readOnly: boolean }) {
   const [caption, setCaption] = useState(memory.caption ?? '');
   const [editing, setEditing] = useState(false);
   const [displayUri, setDisplayUri] = useState(memory.thumbnail || memory.image);
@@ -286,8 +321,8 @@ function MemoryPhoto({ memory, canvas, onSaveCaption, onSaveLayout, onRemoveMemo
   }), [canvas, effective, layoutEditing, memory.id, onSaveLayout, photoHeight, photoWidth]);
   if (!canvas.width || !canvas.height) return null;
   return <View style={[journalStyles.photoSlot, { width: photoWidth, height: photoHeight, left: effective.x * canvas.width - photoWidth / 2, top: effective.y * canvas.height - photoHeight / 2 }]}>
-    <View style={journalStyles.photo}>
-      <View style={journalStyles.imageFrame}><Image source={{ uri: displayUri }} resizeMode="contain" style={journalStyles.photoImage}/></View>
+      <View style={journalStyles.photo}>
+      <Pressable accessibilityRole="button" accessibilityLabel="Open photo full screen" onPress={() => onOpenViewer(memory.id)} style={journalStyles.imageFrame}><Image source={{ uri: displayUri }} resizeMode="contain" style={journalStyles.photoImage}/></Pressable>
       {readOnly
         ? <View style={journalStyles.captionNote}><Text numberOfLines={1} style={[journalStyles.captionText, !caption.trim() && journalStyles.captionPlaceholder]}>{caption.trim() || 'A memory worth keeping'}</Text></View>
         : editing
@@ -297,7 +332,7 @@ function MemoryPhoto({ memory, canvas, onSaveCaption, onSaveLayout, onRemoveMemo
         {memory.saveState === 'saving' ? <ActivityIndicator size="small" color={colors.blue}/> : <Ionicons name={memory.saveState === 'saved' ? 'checkmark' : 'alert-circle'} size={11} color={memory.saveState === 'retry' ? '#A85737' : '#43745F'}/>}<Text style={[journalStyles.saveStatusText, memory.saveState === 'retry' && journalStyles.saveStatusRetryText]}>{memory.saveState === 'saving' ? 'Saving' : memory.saveState === 'saved' ? 'Saved' : 'Retry'}</Text>
       </View>}
     </View>
-    {layoutEditing && <><View {...responder.panHandlers} accessibilityLabel="Drag to arrange this photo" style={journalStyles.dragHandle}><Ionicons name="move" size={13} color="#604936"/></View><Pressable accessibilityRole="button" accessibilityLabel="Remove photo" onPress={() => onRemoveMemory(memory.id)} hitSlop={7} style={journalStyles.removePhoto}><Ionicons name="close" size={12} color="#FFFDF9"/></Pressable></>}
+    {canRemoveMemory(readOnly, layoutEditing) && <><View {...responder.panHandlers} accessibilityLabel="Drag to arrange this photo" style={journalStyles.dragHandle}><Ionicons name="move" size={13} color="#604936"/></View><Pressable accessibilityRole="button" accessibilityLabel="Remove photo" onPress={() => onRemoveMemory(memory.id)} hitSlop={7} style={journalStyles.removePhoto}><Ionicons name="close" size={12} color="#FFFDF9"/></Pressable></>}
   </View>;
 }
 
@@ -363,8 +398,8 @@ const journalStyles = StyleSheet.create({
   spread: { flex: 1, flexDirection: 'row', overflow: 'hidden', borderRadius: 11, backgroundColor: '#F9F0DF', shadowColor: '#0B0604', shadowOpacity: .34, shadowRadius: 22, shadowOffset: { width: 0, height: 12 }, elevation: 8 },
   paper: { flex: 1, overflow: 'hidden', padding: 12, backgroundColor: '#FBF2E2' }, leftPaper: { borderTopLeftRadius: 11, borderBottomLeftRadius: 11 }, rightPaper: { borderTopRightRadius: 11, borderBottomRightRadius: 11 }, crease: { width: 5, backgroundColor: 'rgba(109,76,54,.17)', shadowColor: '#63442E', shadowOpacity: .35, shadowRadius: 5, shadowOffset: { width: 1, height: 0 }, zIndex: 3 },
   collageCanvas: { flex: 1, minHeight: 0, position: 'relative', overflow: 'hidden', borderRadius: 8, backgroundColor: '#FBF2E2' }, photoSlot: { position: 'absolute', zIndex: 2 }, photo: { flex: 1, minHeight: 0, maxWidth: '100%', backgroundColor: '#FFFDF9', padding: 4, borderRadius: 2, shadowColor: '#76533A', shadowOpacity: .2, shadowRadius: 5, shadowOffset: { width: 0, height: 3 }, elevation: 2 }, imageFrame: { flex: 1, minHeight: 0, overflow: 'hidden', borderRadius: 1, backgroundColor: '#E1D3C1', alignItems: 'center', justifyContent: 'center' }, photoImage: { width: '100%', height: '100%' }, captionNote: { height: 20, marginTop: 3, paddingHorizontal: 5, justifyContent: 'center', borderRadius: 4, borderWidth: 1, borderColor: '#E4D7C6', backgroundColor: '#FFF8EA' }, captionText: { color: '#624B3A', fontSize: 8.5, lineHeight: 10, fontStyle: 'italic' }, captionPlaceholder: { color: '#A99A89' }, captionInput: { height: 18, color: '#624B3A', fontSize: 8.5, lineHeight: 10, fontStyle: 'italic', padding: 0, textAlignVertical: 'center' }, saveStatus: { position: 'absolute', right: 7, bottom: 25, minWidth: 52, height: 18, paddingHorizontal: 5, borderRadius: 9, gap: 3, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(255,253,249,.94)', borderWidth: 1, borderColor: '#D6E6DC' }, saveStatusRetry: { borderColor: '#E4B99E', backgroundColor: '#FFF5EB' }, saveStatusText: { color: '#43745F', fontSize: 8, fontWeight: '800' }, saveStatusRetryText: { color: '#A85737' }, dragHandle: { position: 'absolute', left: -7, top: -7, width: 25, height: 25, borderRadius: 13, backgroundColor: '#F4D49E', borderWidth: 1, borderColor: '#D5AC69', alignItems: 'center', justifyContent: 'center', zIndex: 5 }, removePhoto: { position: 'absolute', right: -6, top: -6, width: 22, height: 22, borderRadius: 11, backgroundColor: '#8D574B', alignItems: 'center', justifyContent: 'center', zIndex: 5 },
-  blankPage: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 7 }, blankCopy: { color: '#887563', fontSize: 10, textAlign: 'center', lineHeight: 14 }, emptyTitle: { color: '#44362C', fontFamily: fonts.heading, textAlign: 'center', fontSize: 16, marginTop: 6 }, emptyCopy: { color: '#887563', textAlign: 'center', fontSize: 11, lineHeight: 16, marginTop: 4 }, paperButton: { marginTop: 12, borderRadius: 15, backgroundColor: '#E8C695', paddingHorizontal: 10, paddingVertical: 7 }, paperButtonText: { color: '#5A4335', fontSize: 10, fontWeight: '800' },
+  blankPage: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 7 }, blankIllustration: { width: 84, height: 84 }, blankCopy: { color: '#887563', fontSize: 10, textAlign: 'center', lineHeight: 14 }, emptyTitle: { color: '#44362C', fontFamily: fonts.heading, textAlign: 'center', fontSize: 16, marginTop: 6 }, emptyCopy: { color: '#887563', textAlign: 'center', fontSize: 11, lineHeight: 16, marginTop: 4 }, paperButton: { marginTop: 12, borderRadius: 15, backgroundColor: '#E8C695', paddingHorizontal: 10, paddingVertical: 7 }, paperButtonText: { color: '#5A4335', fontSize: 10, fontWeight: '800' },
   pageArrow: { position: 'absolute', top: '50%', marginTop: -17, height: 34, width: 30, borderRadius: 17, backgroundColor: 'rgba(255,253,249,.9)', alignItems: 'center', justifyContent: 'center', shadowColor: '#61412C', shadowOpacity: .16, shadowRadius: 5, shadowOffset: { width: 0, height: 2 }, elevation: 3, zIndex: 12 }, leftPageArrow: { left: 7 }, rightPageArrow: { right: 7 },
   frontCover: { ...StyleSheet.absoluteFill, zIndex: 10, transformOrigin: 'left center' }, coverFace: { flex: 1, borderRadius: 11, padding: 26, alignItems: 'center', justifyContent: 'center', overflow: 'hidden' }, coverFaceSpine: { position: 'absolute', left: 0, top: 0, bottom: 0, width: 23 }, coverFaceTitle: { fontFamily: fonts.heading, textAlign: 'center', fontSize: 27, lineHeight: 32, marginTop: 14 }, coverFacePlace: { fontSize: 12, opacity: .86, marginTop: 5 }, coverFacePages: { position: 'absolute', left: 6, right: 6, bottom: 0, height: 13, backgroundColor: '#FFF9EE', borderTopWidth: 1, borderColor: '#E7DCCB' }, coverFaceRibbon: { position: 'absolute', bottom: -18, width: 22, height: 27, backgroundColor: '#E78B43' },
-  pageHint: { alignItems: 'center', gap: 2, minHeight: 34 }, pageHintText: { color: '#FFF8EB', fontFamily: fonts.heading, fontSize: 13 }, swipeHint: { color: '#D8C1AA', fontSize: 11 }, toolbar: { minHeight: 56, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 12 }, toolButton: { height: 50, width: 50, borderRadius: 25, backgroundColor: '#FFFFFF', alignItems: 'center', justifyContent: 'center', shadowColor: '#120B08', shadowOpacity: .2, shadowRadius: 8, shadowOffset: { width: 0, height: 4 }, elevation: 4 }, toolButtonActive: { backgroundColor: colors.blue }, exportPlaceholder: { height: 50, minWidth: 72, paddingHorizontal: 8, borderRadius: 16, borderWidth: 1, borderColor: '#D8D1C6', backgroundColor: '#F4F0E9', alignItems: 'center', justifyContent: 'center', opacity: .72 }, exportTitle: { color: colors.muted, fontSize: 10, fontWeight: '900' }, exportCopy: { color: colors.muted, fontSize: 8, marginTop: 1 },
+  pageHint: { alignItems: 'center', gap: 2, minHeight: 34 }, pageHintText: { color: '#FFF8EB', fontFamily: fonts.heading, fontSize: 13 }, swipeHint: { color: '#D8C1AA', fontSize: 11 }, toolbar: { minHeight: 56, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 12 }, toolButton: { height: 50, width: 50, borderRadius: 25, backgroundColor: '#FFFFFF', alignItems: 'center', justifyContent: 'center', shadowColor: '#120B08', shadowOpacity: .2, shadowRadius: 8, shadowOffset: { width: 0, height: 4 }, elevation: 4 }, toolButtonActive: { backgroundColor: colors.blue }, exportPlaceholder: { height: 50, minWidth: 72, paddingHorizontal: 8, borderRadius: 16, borderWidth: 1, borderColor: '#D8D1C6', backgroundColor: '#F4F0E9', alignItems: 'center', justifyContent: 'center', opacity: .72 }, exportTitle: { color: colors.muted, fontSize: 10, fontWeight: '900' }, exportCopy: { color: colors.muted, fontSize: 8, marginTop: 1 }, viewer: { flex: 1, backgroundColor: '#17120F', alignItems: 'center', justifyContent: 'center' }, viewerImage: { width: '100%', height: '82%' }, viewerClose: { position: 'absolute', top: 52, right: 18, zIndex: 3, width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(0,0,0,.42)' }, viewerHint: { position: 'absolute', bottom: 34, color: '#FFF8EB', fontSize: 12, opacity: .84 },
 });

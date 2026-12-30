@@ -2,10 +2,11 @@ import { Ionicons } from '@expo/vector-icons';
 import * as Linking from 'expo-linking';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Alert, Image, Pressable, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
+import { Alert, Image, Pressable, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
 import { Field, Sheet } from '@/src/forms';
 import { AccentText, Card, EmptyMoment, PageTitle, PrimaryButton } from '@/src/ui';
 import { colors, fonts } from '@/src/theme';
+import { CapybaraLoader } from '@/src/capybara-loader';
 
 const FRIENDS_EMPTY_ILLUSTRATION = require('@/assets/images/travino-capybara-friends.png');
 import { ensureGuestIdentity, supabase } from '@/src/lib/supabase';
@@ -143,7 +144,7 @@ export default function FriendsTab() {
       <PrimaryButton title="Add a friend" icon="person-add-outline" onPress={() => setOpen(true)}/>
     </Card>
 
-    {loading && <ActivityIndicator color={colors.blue} style={{ marginTop: 24 }}/>}
+    {loading && <CapybaraLoader size={56}/>}
     {!loading && incoming.length > 0 && <View style={s.section}><AccentText text="Friend requests" style={s.sectionTitle}/>{incoming.map((friend) => <RequestRow key={friend.friendship_id} friend={friend} busy={busyId === friend.friendship_id} onAccept={() => respond(friend.friendship_id, true)} onReject={() => respond(friend.friendship_id, false)}/>)}</View>}
     {!loading && outgoing.length > 0 && <View style={s.section}><AccentText text="Sent requests" style={s.sectionTitle}/>{outgoing.map((friend) => <View key={friend.friendship_id} style={s.pendingRow}><FriendAvatar name={friend.display_name} uri={friend.avatar_url}/><View style={{ flex: 1 }}><Text style={s.friendName}>{friend.display_name}</Text><Text style={s.friendDetail}>Waiting for a reply</Text></View><Ionicons name="time-outline" size={19} color={colors.muted}/></View>)}</View>}
     {!loading && <View style={s.section}><AccentText text="Your friends" style={s.sectionTitle}/>{accepted.length ? accepted.map((friend) => <FriendRow key={friend.friendship_id} friend={friend} onChat={() => router.push({ pathname: '/friends/chat/[userId]', params: { userId: friend.profile_id, friendshipId: friend.friendship_id, name: friend.display_name } } as never)} onOpenBooks={() => router.push({ pathname: '/friends/[userId]', params: { userId: friend.profile_id, name: friend.display_name } } as never)} onRemove={() => removeFriend(friend)}/>) : <EmptyMoment illustration={FRIENDS_EMPTY_ILLUSTRATION} style={s.empty} title="Your travel circle starts here" copy="Add someone you trust when you want to share memories and messages." actionTitle="Add a friend" icon="person-add-outline" onPress={() => setOpen(true)}/>}</View>}

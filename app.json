@@ -21,11 +21,16 @@
           "photosPermission": "Travino bruker bilder du velger til minnene dine.",
           "cameraPermission": "Travino bruker kameraet bare når du tar et profilbilde."
         }
-      ]
+      ],
+      "expo-apple-authentication"
     ],
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "no.travino.app",
+      "usesAppleSignIn": true,
+      "associatedDomains": [
+        "applinks:travino.site"
+      ],
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false
       }

@@ -1,5 +1,8 @@
 import type { Trip } from './store';
 
+/** Canonical public host for invite links. Preview hosts may require Vercel auth. */
+export const PUBLIC_APP_URL = 'https://travino.site';
+
 export type InviteTrip = Pick<Trip, 'title' | 'city' | 'country' | 'startDate' | 'endDate' | 'members' | 'coverImage' | 'wishes'> & { ownerId?: string };
 
 export function invitePayload(trip: Trip, ownerId?: string) {
@@ -28,6 +31,6 @@ export function readInvite(raw?: string | string[]) {
   } catch { return null; }
 }
 
-export function inviteUrl(trip: Trip, base: string, ownerId?: string) {
-  return `${base.replace(/\/$/, '')}/join/${encodeURIComponent(trip.id)}?invite=${invitePayload(trip, ownerId)}`;
+export function inviteUrl(trip: Trip, ownerId?: string) {
+  return `${PUBLIC_APP_URL}/join/${encodeURIComponent(trip.id)}?invite=${invitePayload(trip, ownerId)}`;
 }

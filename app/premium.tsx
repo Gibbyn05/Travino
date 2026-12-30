@@ -3,12 +3,13 @@ import { useEventListener } from 'expo';
 import * as Haptics from 'expo-haptics';
 import { useVideoPlayer, VideoView } from 'expo-video';
 import { router, useLocalSearchParams } from 'expo-router';
-import { useEffect, useRef, useState } from 'react';
-import { AccessibilityInfo, ActivityIndicator, Alert, Animated, Easing, Image, Platform, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { AccessibilityInfo, ActivityIndicator, Alert, Animated, Easing, Image, Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { onboardingIllustrations } from '@/src/onboarding-illustrations';
 import { PREMIUM_PLANS, PremiumPlanId, purchasePremium, restorePremiumPurchases, TRIAL_DAYS } from '@/src/lib/purchases';
 import { getRevenueCatOfferings, packageForId } from '@/src/lib/revenuecat';
+import { premiumFreeRoute, premiumOfferingsPhase } from '@/src/lib/premium-ui';
 import type { PurchasesPackage } from 'react-native-purchases';
 import { useTravel } from '@/src/store';
 import { colors, fonts } from '@/src/theme';
@@ -50,7 +51,7 @@ export default function PremiumScreen() {
   const [selectedPlan, setSelectedPlan] = useState<PremiumPlanId>('yearly');
   const [busy, setBusy] = useState(false);
   const [packages, setPackages] = useState<Partial<Record<PremiumPlanId, PurchasesPackage>>>({});
-  const [offeringsLoading, setOfferingsLoading] = useState(true);
+  const [offeringsLoading, setOfferingsLoading] = useState(Platform.OS !== 'web');
   const [offeringsError, setOfferingsError] = useState<string | undefined>();
   const [purchaseMessage, setPurchaseMessage] = useState<string | undefined>();
   const [showUnlock, setShowUnlock] = useState(false);
@@ -59,6 +60,7 @@ export default function PremiumScreen() {
   const compact = height < 740;
   const veryCompact = height < 690;
   const plan = PREMIUM_PLANS[selectedPlan];
+  const offeringsPhase = premiumOfferingsPhase(Platform.OS, offeringsLoading, offeringsError, packages);
   const selectedPackage = packages[selectedPlan];
   const displayPlan: DisplayPlan = {
     ...plan,
@@ -85,28 +87,47 @@ export default function PremiumScreen() {
     Animated.timing(entrance, { toValue: 1, duration: 360, easing: Easing.out(Easing.cubic), useNativeDriver: true }).start();
   }, [entrance, reduceMotion]);
 
-  useEffect(() => {
-    let active = true;
+  const offeringsRequest = useRef(0);
+  const loadOfferings = useCallback(async () => {
+    const requestId = ++offeringsRequest.current;
     setOfferingsLoading(true);
     setOfferingsError(undefined);
-    void getRevenueCatOfferings().then((offerings) => {
-      if (!active) return;
+    setPackages({});
+    if (Platform.OS === 'web') {
+      setOfferingsLoading(false);
+      return;
+    }
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const offerings = await new Promise<Awaited<ReturnType<typeof getRevenueCatOfferings>>>((resolve, reject) => {
+        timeout = setTimeout(() => reject(new Error('RevenueCat offerings request timed out')), 10000);
+        void getRevenueCatOfferings().then(resolve, reject);
+      });
+      if (requestId !== offeringsRequest.current) return;
       const available = offerings?.current?.availablePackages ?? [];
-      setPackages({
+      const nextPackages = {
         monthly: packageForId(available, 'monthly'),
         yearly: packageForId(available, 'yearly'),
         lifetime: packageForId(available, 'lifetime'),
-      });
-      if (!offerings && Platform.OS !== 'web') setOfferingsError("We couldn't load the plans. Please try again in a moment.");
-      setOfferingsLoading(false);
-    }).catch(() => {
-      if (active) {
-        setOfferingsLoading(false);
-        setOfferingsError("We couldn't load the plans. Please try again in a moment.");
+      };
+      setPackages(nextPackages);
+      if (!offerings || !Object.values(nextPackages).some(Boolean)) {
+        setOfferingsError("We couldn't load the plans right now. Please try again.");
       }
-    });
-    return () => { active = false; };
+    } catch {
+      if (requestId === offeringsRequest.current) setOfferingsError("We couldn't load the plans right now. Please try again.");
+    } finally {
+      if (timeout) clearTimeout(timeout);
+      if (requestId === offeringsRequest.current) setOfferingsLoading(false);
+    }
   }, []);
+
+  useEffect(() => {
+    void loadOfferings();
+    return () => { offeringsRequest.current += 1; };
+  }, [loadOfferings]);
+
+  const skip = () => router.replace(premiumFreeRoute(after) as never);
 
   const finish = () => {
     if (after === 'new-trip') router.replace('/new-trip' as never);
@@ -166,16 +187,18 @@ export default function PremiumScreen() {
     transform: [{ translateY: entrance.interpolate({ inputRange: [0, 1], outputRange: [distance + delay / 12, 0] }) }],
   });
 
+  if (Platform.OS === 'web') return <WebPremiumInfo/>;
+
   if (showUnlock) return <UnlockCelebration reduceMotion={reduceMotion} onContinue={finish}/>;
 
   return <SafeAreaView style={s.safe} edges={['top', 'left', 'right', 'bottom']}>
-    <View style={[s.content, compact && s.contentCompact, veryCompact && s.contentVeryCompact]}>
+    <ScrollView contentContainerStyle={[s.content, compact && s.contentCompact, veryCompact && s.contentVeryCompact]} showsVerticalScrollIndicator={false}>
       <View style={s.topBar}>
         <Pressable accessibilityRole="button" accessibilityLabel="Close paywall" onPress={finish} hitSlop={10} style={({ pressed }) => [s.closeButton, pressed && s.pressed]}>
           <Ionicons name="close" size={22} color={colors.text}/>
         </Pressable>
         <Text style={s.topLabel}>TRAVINO PRO</Text>
-        <View style={s.closeSpacer}/>
+        <Pressable accessibilityRole="button" accessibilityLabel="Skip Travino Pro" onPress={skip} hitSlop={8} style={({ pressed }) => [s.skipButton, pressed && s.pressed]}><Text style={s.skipText}>Skip</Text></Pressable>
       </View>
 
       <Animated.View style={[s.hero, compact && s.heroCompact, veryCompact && s.heroVeryCompact, enter(0, compact ? 8 : 14)]}>
@@ -192,37 +215,50 @@ export default function PremiumScreen() {
       </Animated.View>
 
       <Animated.View style={[s.plans, compact && s.plansCompact, enter(90, 14)]} accessibilityLabel="Choose a premium plan">
-        <PlanCard plan={{ ...PREMIUM_PLANS.yearly, aPackage: packages.yearly, price: packages.yearly?.product.priceString, detail: planDetail('yearly', packages.yearly) }} selected={selectedPlan === 'yearly'} pulse={planPulse} onPress={() => selectPlan('yearly')}/>
-        <PlanCard plan={{ ...PREMIUM_PLANS.monthly, aPackage: packages.monthly, price: packages.monthly?.product.priceString, detail: planDetail('monthly', packages.monthly) }} selected={selectedPlan === 'monthly'} pulse={planPulse} onPress={() => selectPlan('monthly')}/>
-        <PlanCard plan={{ ...PREMIUM_PLANS.lifetime, aPackage: packages.lifetime, price: packages.lifetime?.product.priceString, detail: planDetail('lifetime', packages.lifetime) }} selected={selectedPlan === 'lifetime'} pulse={planPulse} onPress={() => selectPlan('lifetime')}/>
+        <PlanCard plan={{ ...PREMIUM_PLANS.yearly, aPackage: packages.yearly, price: packages.yearly?.product.priceString, detail: planDetail('yearly', packages.yearly) }} selected={selectedPlan === 'yearly'} pulse={planPulse} loading={offeringsLoading} onPress={() => selectPlan('yearly')}/>
+        <PlanCard plan={{ ...PREMIUM_PLANS.monthly, aPackage: packages.monthly, price: packages.monthly?.product.priceString, detail: planDetail('monthly', packages.monthly) }} selected={selectedPlan === 'monthly'} pulse={planPulse} loading={offeringsLoading} onPress={() => selectPlan('monthly')}/>
+        <PlanCard plan={{ ...PREMIUM_PLANS.lifetime, aPackage: packages.lifetime, price: packages.lifetime?.product.priceString, detail: planDetail('lifetime', packages.lifetime) }} selected={selectedPlan === 'lifetime'} pulse={planPulse} loading={offeringsLoading} onPress={() => selectPlan('lifetime')}/>
       </Animated.View>
 
       <Animated.View style={[s.actionBlock, compact && s.actionBlockCompact, enter(120, 14)]}>
-        {Platform.OS === 'web' ? <Text style={s.webMessage}>Purchases are available in the Travino app, not on the web.</Text> : <Pressable accessibilityRole="button" accessibilityLabel={`Try free and subscribe with the ${plan.label} plan`} disabled={busy || !selectedPackage} onPress={subscribe} style={({ pressed }) => [s.primaryButton, compact && s.primaryButtonCompact, (busy || !selectedPackage) && s.disabled, pressed && !busy && s.pressed]}>
+        {offeringsPhase === 'unsupported' ? <Text style={s.webMessage}>Purchases are available in the Travino app, not on the web.</Text> : <Pressable accessibilityRole="button" accessibilityLabel={`Try free and subscribe with the ${plan.label} plan`} disabled={busy || !selectedPackage} onPress={subscribe} style={({ pressed }) => [s.primaryButton, compact && s.primaryButtonCompact, (busy || !selectedPackage) && s.disabled, pressed && !busy && s.pressed]}>
           {busy ? <ActivityIndicator color="#FFFFFF"/> : <><Text style={s.primaryButtonText}>{displayPlan.price ? `Try ${displayPlan.price}` : 'Choose a plan'}</Text><Ionicons name="arrow-forward" size={18} color="#FFFFFF"/></>}
         </Pressable>}
         {displayPlan.detail ? <Text style={s.legalCopy}>{displayPlan.detail}. Cancel any time in the App Store.</Text> : null}
-        {offeringsLoading ? <View style={s.statusRow}><ActivityIndicator size="small" color={colors.blue}/><Text style={s.statusText}>Loading store prices…</Text></View> : null}
-        {offeringsError ? <Text style={s.errorText}>{offeringsError}</Text> : null}
+        {offeringsPhase === 'loading' ? <View style={s.statusRow}><ActivityIndicator size="small" color={colors.blue}/><Text style={s.statusText}>Loading store prices…</Text></View> : null}
+        {offeringsPhase === 'empty' ? <View style={s.errorRow}><Text accessibilityRole="alert" style={s.errorText}>Plans are temporarily unavailable.</Text><Pressable accessibilityRole="button" accessibilityLabel="Try loading plans again" onPress={() => void loadOfferings()} hitSlop={8}><Text style={s.retryText}>Try again</Text></Pressable></View> : null}
+        {offeringsPhase === 'error' ? <View style={s.errorRow}><Text accessibilityRole="alert" style={s.errorText}>{offeringsError}</Text><Pressable accessibilityRole="button" accessibilityLabel="Try loading plans again" onPress={() => void loadOfferings()} hitSlop={8}><Text style={s.retryText}>Try again</Text></Pressable></View> : null}
         {purchaseMessage ? <Text style={s.statusText}>{purchaseMessage}</Text> : null}
         <View style={s.links}>
-          {Platform.OS !== 'web' ? <Pressable accessibilityRole="button" accessibilityLabel="Restore purchases" onPress={restore} disabled={busy} hitSlop={8}><Text style={s.link}>Restore purchases</Text></Pressable> : null}
-          {Platform.OS !== 'web' ? <Text style={s.linkDivider}>·</Text> : null}
+          <Pressable accessibilityRole="button" accessibilityLabel="Restore purchases" onPress={restore} disabled={busy} hitSlop={8}><Text style={s.link}>Restore purchases</Text></Pressable>
+          <Text style={s.linkDivider}>·</Text>
           <Pressable accessibilityRole="link" accessibilityLabel="Terms of use" onPress={() => Alert.alert('Terms', 'TODO: Add the App Store terms URL before release.')} hitSlop={8}><Text style={s.link}>Terms</Text></Pressable>
           <Text style={s.linkDivider}>·</Text>
           <Pressable accessibilityRole="link" accessibilityLabel="Privacy policy" onPress={() => Alert.alert('Privacy', 'TODO: Add the privacy policy URL before release.')} hitSlop={8}><Text style={s.link}>Privacy</Text></Pressable>
         </View>
       </Animated.View>
+    </ScrollView>
+  </SafeAreaView>;
+}
+
+function WebPremiumInfo() {
+  return <SafeAreaView style={s.webInfoSafe} edges={['top', 'left', 'right', 'bottom']}>
+    <View style={s.webInfo}>
+      <Text accessibilityRole="header" style={s.webInfoTitle}>Travino is an iOS app</Text>
+      <Text style={s.webInfoCopy}>Travino Pro and subscriptions are available in the Travino app. Visit the homepage to learn more and join the waitlist.</Text>
+      <Pressable accessibilityRole="link" accessibilityLabel="Back to Travino homepage" onPress={() => router.replace('/' as never)} style={({ pressed }) => [s.webInfoButton, pressed && s.pressed]}>
+        <Text style={s.webInfoButtonText}>Back to Travino</Text>
+      </Pressable>
     </View>
   </SafeAreaView>;
 }
 
-function PlanCard({ plan, selected, pulse, onPress }: { plan: DisplayPlan; selected: boolean; pulse: Animated.Value; onPress: () => void }) {
+function PlanCard({ plan, selected, pulse, loading, onPress }: { plan: DisplayPlan; selected: boolean; pulse: Animated.Value; loading: boolean; onPress: () => void }) {
   return <Pressable accessibilityRole="radio" accessibilityLabel={`${plan.label}, ${plan.price ?? 'Loading price'}`} accessibilityState={{ selected }} onPress={onPress} style={({ pressed }) => [s.planPressable, pressed && s.pressed]}>
     <Animated.View style={[s.planCard, selected && s.selectedPlan, selected && { transform: [{ scale: pulse }] }]}>
       {plan.popular ? <View style={s.popularBadge}><Text style={s.popularText}>Popular</Text></View> : null}
       <View style={[s.planCheck, selected && s.planCheckSelected]}>{selected ? <Ionicons name="checkmark" size={15} color="#FFFFFF"/> : null}</View>
-      <View style={s.planMain}><Text style={s.planLabel}>{plan.label}</Text>{plan.price ? <Text style={s.planPrice}>{plan.price}</Text> : <View style={s.planPriceLoading}><ActivityIndicator size="small" color={colors.blue}/></View>}{plan.detail ? <Text style={s.planBilling}>{plan.detail}</Text> : null}</View>
+      <View style={s.planMain}><Text style={s.planLabel}>{plan.label}</Text>{plan.price ? <Text style={s.planPrice}>{plan.price}</Text> : loading ? <View style={s.planPriceLoading}><ActivityIndicator size="small" color={colors.blue}/></View> : <Text style={s.planUnavailable}>Unavailable</Text>}{plan.detail ? <Text style={s.planBilling}>{plan.detail}</Text> : null}</View>
     </Animated.View>
   </Pressable>;
 }
@@ -308,7 +344,8 @@ const s = StyleSheet.create({
   contentVeryCompact: { paddingHorizontal: 16 },
   topBar: { minHeight: 40, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   closeButton: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
-  closeSpacer: { width: 40, height: 40 },
+  skipButton: { minWidth: 64, minHeight: 44, paddingHorizontal: 10, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  skipText: { color: colors.blue, fontSize: 13, fontWeight: '800' },
   topLabel: { color: colors.muted, fontSize: 10, fontWeight: '800', letterSpacing: 1.2 },
   hero: { alignItems: 'center', justifyContent: 'center', height: 116, marginTop: 1 },
   heroCompact: { height: 88 },
@@ -337,6 +374,7 @@ const s = StyleSheet.create({
   planLabel: { color: colors.text, fontSize: 13, fontWeight: '900' },
   planPrice: { color: colors.blue, fontSize: 14, fontWeight: '900', marginTop: 1 },
   planPriceLoading: { height: 17, justifyContent: 'center', marginTop: 1 },
+  planUnavailable: { color: colors.muted, fontSize: 12, fontWeight: '700', marginTop: 1 },
   planBilling: { color: colors.muted, fontSize: 10, lineHeight: 13, marginTop: 1 },
   actionBlock: { marginTop: 11, alignItems: 'center' },
   actionBlockCompact: { marginTop: 8 },
@@ -346,7 +384,9 @@ const s = StyleSheet.create({
   legalCopy: { color: colors.muted, fontSize: 10, lineHeight: 14, textAlign: 'center', marginTop: 5 },
   statusRow: { flexDirection: 'row', alignItems: 'center', gap: 7, marginTop: 5 },
   statusText: { color: colors.muted, fontSize: 11, textAlign: 'center', marginTop: 5 },
-  errorText: { color: '#A33B3B', fontSize: 11, lineHeight: 15, textAlign: 'center', marginTop: 5 },
+  errorRow: { width: '100%', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10, marginTop: 5 },
+  errorText: { color: '#A33B3B', flexShrink: 1, fontSize: 11, lineHeight: 15, textAlign: 'center' },
+  retryText: { color: colors.blue, fontSize: 11, fontWeight: '800' },
   webMessage: { color: colors.muted, fontSize: 12, lineHeight: 17, textAlign: 'center', paddingVertical: 8 },
   links: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, marginTop: 6, marginBottom: 0 },
   link: { color: colors.blue, fontSize: 11, fontWeight: '800' },
@@ -367,4 +407,10 @@ const s = StyleSheet.create({
   successSubtitle: { color: colors.muted, fontSize: 13, lineHeight: 18, textAlign: 'center' },
   successButton: { width: '100%', maxWidth: 360, minHeight: 50, borderRadius: 16, backgroundColor: colors.blue, alignItems: 'center', justifyContent: 'center', marginTop: 4 },
   successButtonText: { color: '#FFFFFF', fontSize: 15, fontWeight: '900' },
+  webInfoSafe: { flex: 1, backgroundColor: colors.background },
+  webInfo: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24, gap: 16 },
+  webInfoTitle: { color: colors.text, fontFamily: fonts.heading, fontSize: 28, lineHeight: 34, fontWeight: '900', textAlign: 'center' },
+  webInfoCopy: { color: colors.muted, fontSize: 15, lineHeight: 23, maxWidth: 460, textAlign: 'center' },
+  webInfoButton: { minHeight: 48, borderRadius: 15, paddingHorizontal: 22, backgroundColor: colors.blue, alignItems: 'center', justifyContent: 'center' },
+  webInfoButtonText: { color: '#FFFFFF', fontSize: 14, fontWeight: '900' },
 });

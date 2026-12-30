@@ -1,5 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useState } from 'react';
+import { Component, useState, type ErrorInfo, type ReactNode } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Field, Sheet } from './forms';
 import { Trip, useTravel } from './store';
@@ -24,4 +24,23 @@ export function TripDetailsSheet({ trip, onClose }: { trip: Trip; onClose: () =>
   </Sheet>;
 }
 
-const s = StyleSheet.create({ label: { color: colors.muted, fontSize: 13, fontWeight: '600', marginBottom: 10 }, choices: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, paddingBottom: 20 }, choice: { width: 44, height: 44, borderRadius: 15, alignItems: 'center', justifyContent: 'center' } });
+type BoundaryProps = { children: ReactNode; onClose: () => void; fallback?: ReactNode };
+type BoundaryState = { hasError: boolean };
+
+export class TripDetailsErrorBoundary extends Component<BoundaryProps, BoundaryState> {
+  state: BoundaryState = { hasError: false };
+  static getDerivedStateFromError() { return { hasError: true }; }
+  componentDidCatch(error: unknown, info: ErrorInfo) {
+    if (__DEV__) {
+      const value = error as { name?: unknown; message?: unknown } | null;
+      const short = (input: unknown) => String(input ?? '').replace(/[\r\n]+/g, ' ').slice(0, 180);
+      console.error('[TripDetails] Could not render trip details', { name: short(value?.name), message: short(value?.message), componentStack: short(info.componentStack) });
+    }
+  }
+  render() {
+    if (!this.state.hasError) return this.props.children;
+    return this.props.fallback ?? <Sheet visible title="Trip details" onClose={this.props.onClose}><Text style={s.fallback}>Trip details could not be shown. Your trip is still safe. Please close this panel and try again.</Text><PrimaryButton title="Close" icon="close" onPress={this.props.onClose}/></Sheet>;
+  }
+}
+
+const s = StyleSheet.create({ label: { color: colors.muted, fontSize: 13, fontWeight: '600', marginBottom: 10 }, choices: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, paddingBottom: 20 }, choice: { width: 44, height: 44, borderRadius: 15, alignItems: 'center', justifyContent: 'center' }, fallback: { color: colors.muted, fontSize: 16, lineHeight: 24, marginBottom: 16 } });

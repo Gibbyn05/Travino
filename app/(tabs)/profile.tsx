@@ -1,5 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
+import * as Crypto from 'expo-crypto';
 import * as ImageManipulator from 'expo-image-manipulator';
 import * as ImagePicker from 'expo-image-picker';
 import { router } from 'expo-router';
@@ -8,12 +9,14 @@ import { AccessibilityInfo, ActionSheetIOS, Alert, Animated, Image, Linking, Mod
 import { Field, Sheet } from '@/src/forms';
 import { Card, PrimaryButton } from '@/src/ui';
 import { colors, fonts } from '@/src/theme';
+import { profilePhotoCropRect } from '@/src/profile-photo-crop';
 import { useTravel } from '@/src/store';
 import { ensureGuestIdentity, supabase } from '@/src/lib/supabase';
+import { authErrorMessage, signOut } from '@/src/lib/auth';
 import { completedTripCount, frameForProfile, LEVEL_PERKS, levelForCompletedTrips, PROFILE_FRAMES, TRAVELLER_ACCESSORIES, TRAVEL_LEVELS } from '@/src/travel-levels';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { canUseStyle } from '@/src/lib/entitlements';
-import { EXPENSE_REMINDER_FEATURE_FLAG } from '@/src/notifications';
+import { prepareFeedbackDraft, reuseFeedbackSubmissionId } from '@/src/feedback';
 
 function parseTripDate(value: string): Date | null {
   const iso = value.match(/^(\d{4})-(\d{2})-(\d{2})$/);
@@ -100,17 +103,16 @@ function ProfilePhotoCropper({ asset, onCancel, onDone }: { asset: ImagePicker.I
     if (!asset || saving) return;
     setSaving(true);
     try {
-      const visibleSourceSize = cropSize / (baseScale * zoom);
-      const left = clamp((sourceWidth - visibleSourceSize) / 2 - offset.x / (baseScale * zoom), 0, Math.max(0, sourceWidth - visibleSourceSize));
-      const top = clamp((sourceHeight - visibleSourceSize) / 2 - offset.y / (baseScale * zoom), 0, Math.max(0, sourceHeight - visibleSourceSize));
+      const crop = profilePhotoCropRect({ sourceWidth, sourceHeight, cropSize, baseScale, zoom, offsetX: offset.x, offsetY: offset.y });
       const result = await ImageManipulator.manipulateAsync(asset.uri, [
-        { crop: { originX: left, originY: top, width: visibleSourceSize, height: visibleSourceSize } },
+        { crop },
         { resize: { width: 800, height: 800 } },
       ], { compress: 0.8, format: ImageManipulator.SaveFormat.JPEG });
       await onDone(result.uri);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      Alert.alert('Could not prepare photo', message || 'Please choose the photo again.');
+      console.error('[Profile photo] Crop preparation failed', { message });
+      Alert.alert('Could not prepare photo', 'Please choose the photo again.');
       setSaving(false);
     }
   };
@@ -147,7 +149,7 @@ function ListRow({ icon, tint = colors.blueSoft, iconColor = colors.blue, title,
 }
 
 export default function ProfileScreen() {
-  const { profileName, profileBio = '', profilePhoto, pendingProfilePhoto, profilePhotoState, profilePhotoError, profileFrameId, profileAccessoryId, setProfilePhoto, retryProfilePhoto, setProfileFrame, setProfileAccessory, saveProfile, trips, selectedTrip, deleteTrip, setTripCompletionState, memoryBooksPublicByDefault, setMemoryBooksPublicByDefault, isPlus, plusDebugEnabled, setPlusDebugEnabled, tripRemindersEnabled, setTripRemindersEnabled, tripReminderPreferences, setTripReminderPreference, friendActivityNotificationsEnabled, tripMemberNotificationsEnabled, setFriendActivityNotificationsEnabled, setTripMemberNotificationsEnabled } = useTravel();
+  const { profileName, profileBio = '', profilePhoto, pendingProfilePhoto, profilePhotoState, profilePhotoError, profileFrameId, profileAccessoryId, setProfilePhoto, retryProfilePhoto, setProfileFrame, setProfileAccessory, saveProfile, trips, isPlus } = useTravel();
   const insets = useSafeAreaInsets();
   const [open, setOpen] = useState(false);
   const [levelsOpen, setLevelsOpen] = useState(false);
@@ -157,6 +159,12 @@ export default function ProfileScreen() {
   const [bio, setBio] = useState(profileBio);
   const [cropAsset, setCropAsset] = useState<ImagePicker.ImagePickerAsset | null>(null);
   const [localPhotoPreview, setLocalPhotoPreview] = useState<string | undefined>(undefined);
+  const [feedbackType, setFeedbackType] = useState<'problem' | 'feature' | null>(null);
+  const [feedbackTitle, setFeedbackTitle] = useState('');
+  const [feedbackDescription, setFeedbackDescription] = useState('');
+  const [feedbackSubmitting, setFeedbackSubmitting] = useState(false);
+  const feedbackSubmissionId = useRef<string | null>(null);
+  const feedbackDraftKey = useRef('');
   const previousLevel = useRef<number | null>(null);
   const celebrationOpacity = useRef(new Animated.Value(0)).current;
   const memoryCount = trips.reduce((total, trip) => total + trip.memories.length, 0);
@@ -165,6 +173,59 @@ export default function ProfileScreen() {
   const selectedFrame = useMemo(() => isPlus ? frameForProfile(travelLevel.level, profileFrameId) : PROFILE_FRAMES[0], [isPlus, profileFrameId, travelLevel.level]);
   const selectedAccessory = useMemo(() => isPlus ? TRAVELLER_ACCESSORIES.find((item) => item.id === profileAccessoryId) : undefined, [isPlus, profileAccessoryId]);
   const displayedProfilePhoto = localPhotoPreview ?? pendingProfilePhoto ?? profilePhoto;
+  const signOutFromWeb = async () => {
+    try { await signOut(); router.replace('/auth' as never); }
+    catch (error) { Alert.alert('Could not sign out', authErrorMessage(error)); }
+  };
+
+  const openFeedback = (type: 'problem' | 'feature') => {
+    setFeedbackType(type);
+    setFeedbackTitle('');
+    setFeedbackDescription('');
+    feedbackSubmissionId.current = null;
+    feedbackDraftKey.current = '';
+  };
+
+  const submitFeedback = async () => {
+    if (!feedbackType || feedbackSubmitting) return;
+    const prepared = prepareFeedbackDraft(feedbackType, feedbackTitle, feedbackDescription);
+    if (!prepared.draft) {
+      Alert.alert('Add a little more', prepared.error || 'Please enter a title and description before sending.');
+      return;
+    }
+    const { title, description } = prepared.draft;
+    if (!supabase) {
+      Alert.alert('Could not send feedback', 'Please try again when Travino is connected.');
+      return;
+    }
+    setFeedbackSubmitting(true);
+    try {
+      const draftKey = `${feedbackType}|${title}|${description}`;
+      const reusableId = reuseFeedbackSubmissionId(feedbackSubmissionId.current, feedbackDraftKey.current, draftKey);
+      if (reusableId) feedbackSubmissionId.current = reusableId;
+      else {
+        feedbackSubmissionId.current = Crypto.randomUUID();
+        feedbackDraftKey.current = draftKey;
+      }
+      const { data, error } = await supabase.functions.invoke('feedbacknotify', {
+        body: { submissionId: feedbackSubmissionId.current, type: feedbackType, title, description },
+      });
+      if (error) throw error;
+      if (!data?.saved) throw new Error('Feedback was not saved.');
+      setFeedbackType(null);
+      setFeedbackTitle('');
+      setFeedbackDescription('');
+      feedbackSubmissionId.current = null;
+      feedbackDraftKey.current = '';
+      Alert.alert('Thanks!', 'We read every message.');
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Could not send feedback. Please try again.';
+      console.error('[Profile] Feedback submission failed', { message: message.slice(0, 160) });
+      Alert.alert('Could not send feedback', 'Please try again in a moment.');
+    } finally {
+      setFeedbackSubmitting(false);
+    }
+  };
   const hasGoldAccents = travelLevel.level >= 9;
   const { countriesVisited, daysAway } = useMemo(() => {
     const localToday = new Date();
@@ -321,71 +382,16 @@ export default function ProfileScreen() {
         <ListRow icon="people-outline" title="Friends" copy="Share your travel memories with friends" onPress={() => router.push('/friends' as any)}/>
       </Card>
 
-      <Card style={s.journeyCard}>
-        <View style={s.sectionHeading}><Text style={s.sectionTitle}>Your journeys</Text><View style={s.journeyCount}><Text style={s.journeyCountText}>{trips.filter((trip) => trip.id !== 'spain-2026').length}</Text></View></View>
-        <View style={s.journeySummary}><View style={s.rowIcon}><Ionicons name="airplane-outline" size={19} color={colors.blue}/></View><View style={s.rowBody}><Text style={s.rowTitle}>{trips.filter((trip) => trip.id !== 'spain-2026').length} saved {trips.filter((trip) => trip.id !== 'spain-2026').length === 1 ? 'trip' : 'trips'}</Text><Text style={s.rowCopy}>Your plans stay yours unless you invite someone along.</Text></View></View>
-        {selectedTrip && selectedTrip.id !== 'spain-2026' && selectedTrip.completionState !== 'completed' && <Pressable accessibilityRole="button" onPress={() => setTripCompletionState(selectedTrip.id, 'completed')} style={({ pressed }) => [s.completeTripRow, pressed && s.pressed]}><Ionicons name="checkmark-circle-outline" size={19} color={colors.blue}/><Text style={s.completeTripText}>Mark “{selectedTrip.title}” as completed</Text></Pressable>}
-        {selectedTrip && selectedTrip.id !== 'spain-2026' && <Pressable onPress={() => deleteTrip(selectedTrip.id)} style={({ pressed }) => [s.deleteRow, pressed && s.pressed]}><Ionicons name="trash-outline" size={19} color={colors.pink}/><Text style={s.deleteText}>Delete “{selectedTrip.title}”</Text></Pressable>}
+      <Card style={s.settingsCard}>
+        <ListRow icon="settings-outline" title="Settings" copy="Privacy, reminders and development tools" onPress={() => router.push('/settings' as never)}/>
+        {Platform.OS === 'web' && <><View style={s.rowDivider}/><ListRow icon="log-out-outline" title="Sign out" copy="Sign out of this Travino account" onPress={() => void signOutFromWeb()}/></>}
       </Card>
 
-      <Card style={s.settingsCard}>
-        <Text style={s.sectionTitle}>Settings</Text>
-        <ListRow icon={memoryBooksPublicByDefault ? 'globe-outline' : 'lock-closed-outline'} title="Memory books" copy={memoryBooksPublicByDefault ? 'All public to accepted friends by default' : 'All private by default'}>
-          <Text style={s.privacyHint}>A book can use its own setting from the shelf.</Text>
-          <View style={s.visibilityChoices}>
-            <Pressable accessibilityRole="button" onPress={() => setMemoryBooksPublicByDefault(false)} style={[s.visibilityChoice, !memoryBooksPublicByDefault && s.visibilityChoiceActive]}><Ionicons name="lock-closed-outline" size={14} color={!memoryBooksPublicByDefault ? '#FFFFFF' : colors.muted}/><Text style={[s.visibilityChoiceText, !memoryBooksPublicByDefault && s.visibilityChoiceTextActive]}>All private</Text></Pressable>
-            <Pressable accessibilityRole="button" onPress={() => setMemoryBooksPublicByDefault(true)} style={[s.visibilityChoice, memoryBooksPublicByDefault && s.visibilityChoiceActive]}><Ionicons name="globe-outline" size={14} color={memoryBooksPublicByDefault ? '#FFFFFF' : colors.muted}/><Text style={[s.visibilityChoiceText, memoryBooksPublicByDefault && s.visibilityChoiceTextActive]}>All public</Text></Pressable>
-          </View>
-        </ListRow>
+      <Card style={s.feedbackCard}>
+        <Text style={s.sectionTitle}>Feedback</Text>
+        <ListRow icon="warning-outline" tint={colors.pinkSoft} iconColor={colors.pink} title="Report a problem" copy="Tell us what is not working" onPress={() => openFeedback('problem')}/>
         <View style={s.rowDivider}/>
-        <ListRow icon={tripRemindersEnabled ? 'notifications-outline' : 'notifications-off-outline'} title="Trip reminders" copy="Local packing reminder 24 hours before departure">
-          <Pressable accessibilityRole="switch" accessibilityLabel="Toggle trip reminders" accessibilityState={{ checked: tripRemindersEnabled }} onPress={() => setTripRemindersEnabled(!tripRemindersEnabled)} style={[s.debugToggle, tripRemindersEnabled && s.debugToggleActive]}><Text style={[s.debugToggleText, tripRemindersEnabled && s.debugToggleTextActive]}>{tripRemindersEnabled ? 'On' : 'Off'}</Text></Pressable>
-        </ListRow>
-        <View style={s.rowDivider}/>
-        <ListRow icon={friendActivityNotificationsEnabled ? 'images-outline' : 'notifications-off-outline'} title="Friend activity" copy="When friends add memory book photos">
-          <Pressable accessibilityRole="switch" accessibilityLabel="Toggle friend activity notifications" accessibilityState={{ checked: friendActivityNotificationsEnabled }} onPress={() => setFriendActivityNotificationsEnabled(!friendActivityNotificationsEnabled)} style={[s.debugToggle, friendActivityNotificationsEnabled && s.debugToggleActive]}><Text style={[s.debugToggleText, friendActivityNotificationsEnabled && s.debugToggleTextActive]}>{friendActivityNotificationsEnabled ? 'On' : 'Off'}</Text></Pressable>
-        </ListRow>
-        <View style={s.rowDivider}/>
-        <ListRow icon={tripMemberNotificationsEnabled ? 'people-outline' : 'notifications-off-outline'} title="Trip member activity" copy="When someone joins one of your trips">
-          <Pressable accessibilityRole="switch" accessibilityLabel="Toggle trip member notifications" accessibilityState={{ checked: tripMemberNotificationsEnabled }} onPress={() => setTripMemberNotificationsEnabled(!tripMemberNotificationsEnabled)} style={[s.debugToggle, tripMemberNotificationsEnabled && s.debugToggleActive]}><Text style={[s.debugToggleText, tripMemberNotificationsEnabled && s.debugToggleTextActive]}>{tripMemberNotificationsEnabled ? 'On' : 'Off'}</Text></Pressable>
-        </ListRow>
-        <View style={s.rowDivider}/>
-        <ListRow icon="bag-handle-outline" title="Packing reminder" copy="24 hours before departure">
-          <Pressable accessibilityRole="switch" accessibilityLabel="Toggle packing reminder" accessibilityState={{ checked: tripReminderPreferences.departurePacking }} onPress={() => setTripReminderPreference('departurePacking', !tripReminderPreferences.departurePacking)} style={[s.debugToggle, tripReminderPreferences.departurePacking && s.debugToggleActive]}><Text style={[s.debugToggleText, tripReminderPreferences.departurePacking && s.debugToggleTextActive]}>{tripReminderPreferences.departurePacking ? 'On' : 'Off'}</Text></Pressable>
-        </ListRow>
-        <View style={s.rowDivider}/>
-        <ListRow icon="document-text-outline" title="Documents reminder" copy="The evening before departure">
-          <Pressable accessibilityRole="switch" accessibilityLabel="Toggle documents reminder" accessibilityState={{ checked: tripReminderPreferences.documents }} onPress={() => setTripReminderPreference('documents', !tripReminderPreferences.documents)} style={[s.debugToggle, tripReminderPreferences.documents && s.debugToggleActive]}><Text style={[s.debugToggleText, tripReminderPreferences.documents && s.debugToggleTextActive]}>{tripReminderPreferences.documents ? 'On' : 'Off'}</Text></Pressable>
-        </ListRow>
-        <View style={s.rowDivider}/>
-        <ListRow icon="images-outline" title="Daily photo reminder" copy="Every evening during a trip">
-          <Pressable accessibilityRole="switch" accessibilityLabel="Toggle daily photo reminder" accessibilityState={{ checked: tripReminderPreferences.dailyPhotos }} onPress={() => setTripReminderPreference('dailyPhotos', !tripReminderPreferences.dailyPhotos)} style={[s.debugToggle, tripReminderPreferences.dailyPhotos && s.debugToggleActive]}><Text style={[s.debugToggleText, tripReminderPreferences.dailyPhotos && s.debugToggleTextActive]}>{tripReminderPreferences.dailyPhotos ? 'On' : 'Off'}</Text></Pressable>
-        </ListRow>
-        <View style={s.rowDivider}/>
-        <ListRow icon="book-outline" title="Memory book follow-up" copy="After your trip and one week later if empty">
-          <Pressable accessibilityRole="switch" accessibilityLabel="Toggle memory book follow-up" accessibilityState={{ checked: tripReminderPreferences.memoryBookFollowUp }} onPress={() => setTripReminderPreference('memoryBookFollowUp', !tripReminderPreferences.memoryBookFollowUp)} style={[s.debugToggle, tripReminderPreferences.memoryBookFollowUp && s.debugToggleActive]}><Text style={[s.debugToggleText, tripReminderPreferences.memoryBookFollowUp && s.debugToggleTextActive]}>{tripReminderPreferences.memoryBookFollowUp ? 'On' : 'Off'}</Text></Pressable>
-        </ListRow>
-        <View style={s.rowDivider}/>
-        <ListRow icon="map-outline" title="Planning reminder" copy="One week before if your trip has no plans">
-          <Pressable accessibilityRole="switch" accessibilityLabel="Toggle planning reminder" accessibilityState={{ checked: tripReminderPreferences.plans }} onPress={() => setTripReminderPreference('plans', !tripReminderPreferences.plans)} style={[s.debugToggle, tripReminderPreferences.plans && s.debugToggleActive]}><Text style={[s.debugToggleText, tripReminderPreferences.plans && s.debugToggleTextActive]}>{tripReminderPreferences.plans ? 'On' : 'Off'}</Text></Pressable>
-        </ListRow>
-        <View style={s.rowDivider}/>
-        {EXPENSE_REMINDER_FEATURE_FLAG && <>
-          <ListRow icon="receipt-outline" title="Expense reminder" copy="Every evening during a trip">
-            <Pressable accessibilityRole="switch" accessibilityLabel="Toggle expense reminder" accessibilityState={{ checked: tripReminderPreferences.expenses }} onPress={() => setTripReminderPreference('expenses', !tripReminderPreferences.expenses)} style={[s.debugToggle, tripReminderPreferences.expenses && s.debugToggleActive]}><Text style={[s.debugToggleText, tripReminderPreferences.expenses && s.debugToggleTextActive]}>{tripReminderPreferences.expenses ? 'On' : 'Off'}</Text></Pressable>
-          </ListRow>
-          <View style={s.rowDivider}/>
-        </>}
-        {__DEV__ && <>
-          <Text style={s.settingsGroupLabel}>App</Text>
-          <ListRow icon="flask-outline" tint={colors.purpleSoft} iconColor={colors.purple} title="Pro debug access" copy={plusDebugEnabled ? 'Pro is on for local testing.' : 'Free limits are active.'}>
-            <Pressable accessibilityRole="switch" accessibilityLabel="Toggle Pro debug access" accessibilityState={{ checked: plusDebugEnabled }} onPress={() => setPlusDebugEnabled(!plusDebugEnabled)} style={[s.debugToggle, plusDebugEnabled && s.debugToggleActive]}><Text style={[s.debugToggleText, plusDebugEnabled && s.debugToggleTextActive]}>{plusDebugEnabled ? 'Pro on' : 'Free'}</Text></Pressable>
-          </ListRow>
-          <View style={s.rowDivider}/>
-          <ListRow icon="eye-outline" title="Preview onboarding" copy="Review the welcome flow without changing your profile or trips." onPress={() => router.push({ pathname: '/onboarding', params: { preview: '1', source: 'settings' } } as any)}/>
-          <View style={s.rowDivider}/>
-          <ListRow icon="sparkles-outline" title="View paywall" copy="See Travino Pro plans and benefits." onPress={() => router.push({ pathname: '/premium', params: { after: 'tabs', reason: 'profile' } } as never)}/>
-        </>}
+        <ListRow icon="bulb-outline" tint={colors.purpleSoft} iconColor={colors.purple} title="Suggest a feature!" copy="Share an idea for Travino" onPress={() => openFeedback('feature')}/>
       </Card>
     </View>
 
@@ -400,6 +406,11 @@ export default function ProfileScreen() {
       <Field value={name} onChangeText={setName} placeholder="Your name"/><Field value={bio} onChangeText={setBio} placeholder="A little about you" multiline/><Text style={s.profileHint}>Your name and introduction help accepted friends recognize you when you share a memory book.</Text><PrimaryButton title="Save profile" icon="checkmark" onPress={save} disabled={!name.trim()}/>
     </Sheet>
     <ProfilePhotoCropper asset={cropAsset} onCancel={() => { setCropAsset(null); setLocalPhotoPreview(undefined); }} onDone={async (uri) => { await setProfilePhoto(uri); setLocalPhotoPreview(undefined); setCropAsset(null); }}/>
+    <Sheet visible={feedbackType !== null} title={feedbackType === 'problem' ? 'Report a problem' : 'Suggest a feature!'} onClose={() => { if (!feedbackSubmitting) setFeedbackType(null); }}>
+      <Field value={feedbackTitle} onChangeText={setFeedbackTitle} placeholder="Title"/>
+      <Field value={feedbackDescription} onChangeText={setFeedbackDescription} placeholder="Description" multiline/>
+      <PrimaryButton title={feedbackSubmitting ? 'Sending…' : 'Send feedback'} icon="paper-plane-outline" onPress={submitFeedback} disabled={feedbackSubmitting || !feedbackTitle.trim() || !feedbackDescription.trim()}/>
+    </Sheet>
     <Sheet visible={levelsOpen} title="Travel levels" onClose={() => setLevelsOpen(false)}>
       <Text style={s.levelSheetIntro}>Trips count when they have a plan and at least one memory.</Text>
       <Text style={s.levelSheetRule}>They also need a destination, at least two days, and cannot overlap an older qualifying trip.</Text>
@@ -436,10 +447,8 @@ const s = StyleSheet.create({
   levelUp: { minHeight: 42, marginTop: 12, paddingHorizontal: 11, borderRadius: 15, alignSelf: 'stretch', flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: '#FFF6DD', borderWidth: 1, borderColor: '#F3DEAA' }, levelUpText: { color: colors.text, fontFamily: fonts.heading, fontSize: 14, fontWeight: '700', flex: 1 },
   levelProgress: { alignSelf: 'stretch', marginTop: 17, paddingHorizontal: 2 }, levelProgressHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline', gap: 8 }, levelProgressCopy: { color: colors.text, fontSize: 12, lineHeight: 18, fontWeight: '700', flex: 1 }, levelProgressValue: { color: colors.muted, fontSize: 11 }, levelTrack: { height: 6, marginTop: 8, overflow: 'hidden', borderRadius: 4, backgroundColor: '#DCE7F6' }, levelTrackGold: { backgroundColor: '#F7E5B0' }, levelFill: { height: '100%', borderRadius: 4, backgroundColor: colors.blue }, levelFillGold: { backgroundColor: '#B8832E' },
   stats: { width: '100%', minHeight: 69, marginTop: 18, flexDirection: 'row', alignItems: 'center', borderRadius: 20, paddingVertical: 11, backgroundColor: '#F7F0E5', borderWidth: 1, borderColor: '#EDE0D0' }, stat: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 9 }, statDivider: { height: 34, width: StyleSheet.hairlineWidth, backgroundColor: '#DACBB9' }, statNumber: { color: colors.text, fontFamily: fonts.heading, fontSize: 23, lineHeight: 27, fontWeight: '800' }, statLabel: { color: colors.muted, fontSize: 11, marginTop: 1, textAlign: 'center' },
-  cardStack: { gap: 16, paddingHorizontal: 16, marginTop: 25 }, groupCard: { paddingVertical: 10, paddingHorizontal: 16, backgroundColor: '#FFFDF8' }, journeyCard: { padding: 16, backgroundColor: '#FFFDF8' }, settingsCard: { paddingVertical: 10, paddingHorizontal: 16, backgroundColor: '#FFFDF8' }, sectionHeading: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 13 }, sectionTitle: { color: colors.text, fontFamily: fonts.heading, fontSize: 19, lineHeight: 25, fontWeight: '800', letterSpacing: -.2, marginTop: 4, marginBottom: 6 }, journeyCount: { minWidth: 26, height: 26, borderRadius: 13, paddingHorizontal: 7, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.blueSoft }, journeyCountText: { color: colors.blue, fontSize: 12, fontWeight: '800' },
-  listRow: { minHeight: 68, paddingVertical: 10, flexDirection: 'row', alignItems: 'center', gap: 12 }, rowIcon: { width: 39, height: 39, borderRadius: 14, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.blueSoft }, rowBody: { flex: 1, minWidth: 0 }, rowTitle: { color: colors.text, fontSize: 14, lineHeight: 19, fontWeight: '700' }, rowCopy: { color: colors.muted, fontSize: 12, lineHeight: 17, marginTop: 2 }, rowDivider: { height: StyleSheet.hairlineWidth, marginLeft: 51, backgroundColor: colors.border }, journeySummary: { flexDirection: 'row', gap: 12, alignItems: 'center' },
-  privacyHint: { color: colors.muted, fontSize: 11, lineHeight: 16, marginTop: 4 }, visibilityChoices: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 9 }, visibilityChoice: { minHeight: 30, flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 9, borderRadius: 12, backgroundColor: '#EEF0F3' }, visibilityChoiceActive: { backgroundColor: colors.blue }, visibilityChoiceText: { color: colors.muted, fontSize: 10, fontWeight: '800' }, visibilityChoiceTextActive: { color: '#FFFFFF' }, debugToggle: { alignSelf: 'flex-start', minHeight: 28, marginTop: 7, paddingHorizontal: 9, borderRadius: 12, justifyContent: 'center', backgroundColor: '#EEE9F7' }, debugToggleActive: { backgroundColor: colors.purple }, debugToggleText: { color: colors.purple, fontSize: 10, fontWeight: '900' }, debugToggleTextActive: { color: '#FFFFFF' }, settingsGroupLabel: { color: colors.muted, fontSize: 10, fontWeight: '800', letterSpacing: .7, textTransform: 'uppercase', marginTop: 13, marginBottom: -2 },
-  completeTripRow: { minHeight: 40, alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 9, marginTop: 9 }, completeTripText: { color: colors.blue, fontSize: 13, fontWeight: '700', flexShrink: 1 }, deleteRow: { alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 8, marginTop: 1 }, deleteText: { color: colors.pink, fontSize: 13, fontWeight: '700', flexShrink: 1 }, pressed: { opacity: .72 },
+  cardStack: { gap: 16, paddingHorizontal: 16, marginTop: 25 }, groupCard: { paddingVertical: 10, paddingHorizontal: 16, backgroundColor: '#FFFDF8' }, settingsCard: { paddingVertical: 10, paddingHorizontal: 16, backgroundColor: '#FFFDF8' }, feedbackCard: { paddingVertical: 10, paddingHorizontal: 16, backgroundColor: '#FFFDF8' }, sectionTitle: { color: colors.text, fontFamily: fonts.heading, fontSize: 19, lineHeight: 25, fontWeight: '800', letterSpacing: -.2, marginTop: 4, marginBottom: 6 },
+  listRow: { minHeight: 68, paddingVertical: 10, flexDirection: 'row', alignItems: 'center', gap: 12 }, rowIcon: { width: 39, height: 39, borderRadius: 14, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.blueSoft }, rowBody: { flex: 1, minWidth: 0 }, rowTitle: { color: colors.text, fontSize: 14, lineHeight: 19, fontWeight: '700' }, rowCopy: { color: colors.muted, fontSize: 12, lineHeight: 17, marginTop: 2 }, rowDivider: { height: StyleSheet.hairlineWidth, marginLeft: 51, backgroundColor: colors.border }, pressed: { opacity: .72 },
   editAvatarSection: { alignItems: 'center', marginBottom: 20 }, editAvatarFrame: { width: 110, height: 110, borderRadius: 55, borderWidth: 5, padding: 4, backgroundColor: '#FFFDF9', shadowColor: colors.ink, shadowOpacity: .12, shadowRadius: 9, shadowOffset: { width: 0, height: 4 }, elevation: 2 }, editAvatarFrameInner: { flex: 1, overflow: 'hidden', borderRadius: 46, borderWidth: 2, padding: 3, backgroundColor: '#FFFFFF', alignItems: 'center', justifyContent: 'center' }, editAvatarPhoto: { width: '100%', height: '100%', borderRadius: 42, resizeMode: 'cover' }, editAvatarInitialSurface: { width: '100%', height: '100%', borderRadius: 42, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.blueBright }, editAvatarInitial: { color: '#FFFFFF', fontFamily: fonts.heading, fontSize: 38, lineHeight: 43, fontWeight: '800', includeFontPadding: false, textAlign: 'center' }, changePhoto: { minHeight: 35, marginTop: -3, paddingHorizontal: 12, borderRadius: 18, alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: 6, backgroundColor: colors.blue, borderWidth: 2, borderColor: '#FFFFFF' }, changePhotoText: { color: '#FFFFFF', fontSize: 12, fontWeight: '800' }, photoStatus: { marginTop: 9, color: colors.muted, fontSize: 12, lineHeight: 18 }, photoSaved: { marginTop: 9, color: '#36855E', fontSize: 12, lineHeight: 18, fontWeight: '700' }, retryPhotoBlock: { alignSelf: 'stretch', marginTop: 9, gap: 5 }, retryPhoto: { minHeight: 30, paddingHorizontal: 10, borderRadius: 12, alignItems: 'center', flexDirection: 'row', gap: 5, backgroundColor: '#FFF0F1' }, retryPhotoText: { color: colors.pink, fontSize: 12, fontWeight: '700', flexShrink: 1 }, photoErrorDetails: { color: colors.muted, fontFamily: 'Courier', fontSize: 10, lineHeight: 14 }, photoDebugError: { alignSelf: 'stretch', marginTop: 12, padding: 10, borderRadius: 12, backgroundColor: '#FFF0F1', gap: 5 }, photoDebugTitle: { color: colors.pink, fontSize: 12, fontWeight: '800' }, photoDebugRetry: { alignSelf: 'flex-start', minHeight: 28, paddingHorizontal: 9, borderRadius: 10, alignItems: 'center', flexDirection: 'row', gap: 5, backgroundColor: '#FFFFFF' }, profileHint: { color: colors.muted, fontSize: 12, lineHeight: 18, marginTop: -1, marginBottom: 18 }, levelSheetIntro: { color: colors.text, fontSize: 14, lineHeight: 20, fontWeight: '700', marginBottom: 4 }, levelSheetRule: { color: colors.muted, fontSize: 12, lineHeight: 18, marginBottom: 16 }, levelList: { gap: 8 }, levelRow: { minHeight: 62, paddingHorizontal: 12, paddingVertical: 10, flexDirection: 'row', alignItems: 'center', gap: 11, borderRadius: 17, backgroundColor: '#F7F3ED' }, levelRowCurrent: { backgroundColor: colors.blueSoft, borderWidth: 1, borderColor: '#D8E9FF' }, levelRowLocked: { opacity: .48 }, levelRowNumber: { width: 32, height: 32, borderRadius: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: '#ECE6DD' }, levelRowNumberCurrent: { backgroundColor: colors.blue }, levelRowNumberText: { color: colors.muted, fontSize: 13, fontWeight: '800' }, levelRowNumberTextCurrent: { color: '#FFFFFF' }, levelRowTitle: { color: colors.text, fontSize: 14, fontWeight: '700' }, levelRowCopy: { color: colors.muted, fontSize: 12, marginTop: 2 }, levelRowTextLocked: { color: colors.muted },
   framePickerTitle: { color: colors.text, fontFamily: fonts.heading, fontSize: 18, fontWeight: '800', marginTop: 24, marginBottom: 9 }, framePicker: { gap: 8, paddingBottom: 8 }, frameChoice: { minHeight: 59, paddingHorizontal: 10, paddingVertical: 8, gap: 10, flexDirection: 'row', alignItems: 'center', borderRadius: 16, backgroundColor: '#F7F3ED' }, frameChoiceSelected: { backgroundColor: colors.blueSoft, borderWidth: 1, borderColor: '#D8E9FF' }, frameChoiceLocked: { opacity: .46 }, framePreview: { width: 34, height: 34, borderRadius: 17, borderWidth: 4, alignItems: 'center', justifyContent: 'center', backgroundColor: '#FFFFFF' }, framePreviewInner: { width: 22, height: 22, borderRadius: 11, borderWidth: 2, backgroundColor: colors.blueBright }, frameChoiceTitle: { color: colors.text, fontSize: 13, fontWeight: '700' }, frameChoiceCopy: { color: colors.muted, fontSize: 11, marginTop: 2 }, perkRow: { minHeight: 59, paddingHorizontal: 10, paddingVertical: 8, gap: 10, flexDirection: 'row', alignItems: 'center', borderRadius: 16, backgroundColor: '#F7F3ED' }, perkIcon: { width: 34, height: 34, borderRadius: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.purpleSoft }, accessoryChoices: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingBottom: 8 }, accessoryChoice: { minHeight: 42, paddingHorizontal: 11, borderRadius: 15, flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: '#F7F3ED' }, accessoryChoiceSelected: { backgroundColor: colors.blueSoft, borderWidth: 1, borderColor: '#D8E9FF' }, accessoryChoiceText: { color: colors.muted, fontSize: 12, fontWeight: '700' }, accessoryChoiceTextSelected: { color: colors.blue },
   cropScreen: { flex: 1, paddingTop: 18, paddingHorizontal: 24, alignItems: 'center' }, cropHeader: { width: '100%', minHeight: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }, cropHeaderButton: { minWidth: 68, minHeight: 44, justifyContent: 'center' }, cropCancel: { fontSize: 16, fontWeight: '600' }, cropTitle: { fontFamily: fonts.heading, fontSize: 18, fontWeight: '800' }, cropDone: { minWidth: 68, minHeight: 36, paddingHorizontal: 12, borderRadius: 18, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.blue }, cropDoneDisabled: { opacity: .58 }, cropDoneText: { color: '#FFFFFF', fontSize: 14, fontWeight: '800' }, cropCopy: { alignSelf: 'stretch', textAlign: 'center', fontSize: 13, lineHeight: 19, marginTop: 26, marginBottom: 24 }, cropViewport: { width: '100%', aspectRatio: 1, maxWidth: 360, overflow: 'hidden', alignItems: 'center', justifyContent: 'center', backgroundColor: '#D9E1EB', borderRadius: 28 }, cropRing: { position: 'absolute', inset: 0, borderWidth: 3, borderColor: '#FFFFFF', borderRadius: 28, shadowColor: '#000000', shadowOpacity: .26, shadowRadius: 5, shadowOffset: { width: 0, height: 1 } }, zoomControls: { marginTop: 24, flexDirection: 'row', alignItems: 'center', gap: 20 }, zoomButton: { width: 46, height: 46, borderRadius: 23, alignItems: 'center', justifyContent: 'center', backgroundColor: '#F1F4F7', borderWidth: 1, borderColor: '#DEE4EA' }, zoomButtonDark: { backgroundColor: '#283746', borderColor: '#435568' }, zoomValue: { minWidth: 48, textAlign: 'center', fontSize: 14, fontWeight: '800' },
