@@ -1,9 +1,10 @@
 import { router, useLocalSearchParams } from 'expo-router';
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, StyleSheet, View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 import { MemoryJournal } from '@/src/memory-journal';
 import { EmptyMoment } from '@/src/ui';
 import { colors } from '@/src/theme';
+import { CapybaraLoader } from '@/src/capybara-loader';
 import { supabase } from '@/src/lib/supabase';
 import { Memory, Trip } from '@/src/store';
 
@@ -39,7 +40,7 @@ export default function FriendBookReader() {
     return () => { active = false; };
   }, [bookId, friendId]);
 
-  if (loading) return <View style={s.page}><ActivityIndicator color={colors.blue}/></View>;
+  if (loading) return <View style={s.page}><CapybaraLoader size={56}/></View>;
   if (!trip) return <View style={s.page}><EmptyMoment title="This book is private" copy="Only public books from accepted friends can be opened." actionTitle="Back to books" onPress={() => router.back()} icon="arrow-back"/></View>;
   return <MemoryJournal trip={trip} coverIndex={0} isPublic readOnly/>;
 }

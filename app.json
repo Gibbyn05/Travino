@@ -9,11 +9,49 @@
     "plugins": [
       "expo-router",
       "expo-dev-client",
-      "expo-notifications",
-      ["expo-image-picker", { "photosPermission": "Travino bruker bilder du velger til minnene dine." }]
+      [
+        "expo-notifications",
+        {
+          "color": "#1670EF"
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Travino bruker bilder du velger til minnene dine.",
+          "cameraPermission": "Travino bruker kameraet bare når du tar et profilbilde."
+        }
+      ],
+      "expo-apple-authentication"
     ],
-    "ios": { "supportsTablet": true, "bundleIdentifier": "no.reisefolge.app" },
-    "web": { "bundler": "metro", "output": "single", "favicon": "./public/favicon.png" },
-    "experiments": { "typedRoutes": true }
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "no.travino.app",
+      "usesAppleSignIn": true,
+      "associatedDomains": [
+        "applinks:travino.site"
+      ],
+      "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false
+      }
+    },
+    "android": {
+      "package": "no.travino.app"
+    },
+    "web": {
+      "bundler": "metro",
+      "output": "single",
+      "favicon": "./public/favicon.png"
+    },
+    "experiments": {
+      "typedRoutes": true
+    },
+    "extra": {
+      "eas": {
+        "projectId": "02c9d59f-ab85-4852-bc35-5b0b19b04c81"
+      },
+      "router": {}
+    },
+    "owner": "fredrikn05"
   }
 }

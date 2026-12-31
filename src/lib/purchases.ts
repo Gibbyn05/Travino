@@ -1,60 +1,44 @@
-export type PremiumPlanId = 'monthly' | 'annual';
+import type { PurchasesPackage } from 'react-native-purchases';
+import { hasRevenueCatEntitlement, purchaseRevenueCatPackage, restoreRevenueCatPurchases } from './revenuecat';
+
+export type PremiumPlanId = 'monthly' | 'yearly' | 'lifetime';
+
+export const TRIAL_DAYS = 7;
+export const TRIAL_REMINDER_DAY = 5;
 
 export type PremiumPlan = {
   id: PremiumPlanId;
   storeProductId: string;
   label: string;
-  monthlyPrice: string;
-  totalPrice: string;
-  crossedOutPrice?: string;
-  billingCopy: string;
   popular?: boolean;
 };
 
-// Change the placeholder prices and App Store product IDs in this one place
-// when the real products are configured in App Store Connect and RevenueCat.
+// RevenueCat offerings are authoritative for the product and localized price.
+// These IDs document the intended store products; package matching also uses
+// RevenueCat's package type so the store product ID can differ per platform.
 export const PREMIUM_PLANS: Record<PremiumPlanId, PremiumPlan> = {
-  monthly: {
-    id: 'monthly',
-    storeProductId: 'travino_premium_monthly',
-    label: '1 Month',
-    monthlyPrice: '$9.99 / month',
-    totalPrice: '$9.99',
-    billingCopy: 'Billed monthly after your 7-day trial',
-  },
-  annual: {
-    id: 'annual',
-    storeProductId: 'travino_premium_annual',
-    label: '12 Months',
-    monthlyPrice: '$5.99 / month',
-    totalPrice: '$71.88 billed annually',
-    crossedOutPrice: '$119.88',
-    billingCopy: 'Billed annually after your 7-day trial',
-    popular: true,
-  },
+  monthly: { id: 'monthly', storeProductId: 'travino_pro_monthly', label: '1 Month' },
+  yearly: { id: 'yearly', storeProductId: 'travino_pro_yearly', label: '12 Months', popular: true },
+  lifetime: { id: 'lifetime', storeProductId: 'travino_pro_lifetime', label: 'Lifetime' },
 };
 
 export type PurchaseResult =
-  | { status: 'purchased' }
-  | { status: 'unavailable'; reason: string };
+  | { status: 'purchased'; isPlus: boolean }
+  | { status: 'cancelled' }
+  | { status: 'unavailable'; reason: string }
+  | { status: 'error'; reason: string };
 
-/**
- * TODO: Replace with RevenueCat or StoreKit purchase logic before release.
- * The current app deliberately keeps premium purchasing disabled.
- */
-export async function purchasePremium(_plan: PremiumPlan): Promise<PurchaseResult> {
-  return {
-    status: 'unavailable',
-    reason: 'Purchases are not connected yet. Configure RevenueCat before release.',
-  };
+export async function purchasePremium(_plan: PremiumPlan, aPackage?: PurchasesPackage): Promise<PurchaseResult> {
+  if (!aPackage) return { status: 'unavailable', reason: 'This plan could not be loaded right now.' };
+  const result = await purchaseRevenueCatPackage(aPackage);
+  if (result.status === 'purchased') return { status: 'purchased', isPlus: hasRevenueCatEntitlement(result.customerInfo) };
+  if (result.status === 'cancelled') return result;
+  return { status: 'error', reason: result.message };
 }
 
-/**
- * TODO: Replace with Purchases.restorePurchases() or StoreKit restore logic.
- */
 export async function restorePremiumPurchases(): Promise<PurchaseResult> {
-  return {
-    status: 'unavailable',
-    reason: 'Restore purchases is not connected yet. Configure RevenueCat before release.',
-  };
+  const result = await restoreRevenueCatPurchases();
+  if (result.status === 'purchased') return { status: 'purchased', isPlus: hasRevenueCatEntitlement(result.customerInfo) };
+  if (result.status === 'cancelled') return result;
+  return { status: 'error', reason: result.message };
 }

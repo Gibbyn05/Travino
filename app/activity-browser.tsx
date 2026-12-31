@@ -1,9 +1,10 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { WebView } from 'react-native-webview';
 import { colors, fonts } from '@/src/theme';
+import { CapybaraLoader } from '@/src/capybara-loader';
 
 export default function ActivityBrowserScreen() {
   const router = useRouter();
@@ -52,7 +53,7 @@ export default function ActivityBrowserScreen() {
         }}
         style={s.webView}
       />
-      {loading && <View pointerEvents="none" style={s.loading}><ActivityIndicator size="large" color={colors.blue}/><Text style={s.loadingText}>Loading experiences…</Text></View>}
+      {loading && <View pointerEvents="none" style={s.loading}><CapybaraLoader size={64}/><Text style={s.loadingText}>Loading experiences…</Text></View>}
       {failed && <View style={s.error}>
         <View style={s.errorIcon}><Ionicons name="compass-outline" size={28} color={colors.blue}/></View>
         <Text style={s.errorTitle}>Couldn’t load activities</Text>

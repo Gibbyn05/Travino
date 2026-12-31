@@ -1,5 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
+import * as Crypto from 'expo-crypto';
 import * as ImageManipulator from 'expo-image-manipulator';
 import * as ImagePicker from 'expo-image-picker';
 import { router } from 'expo-router';
@@ -8,10 +9,14 @@ import { AccessibilityInfo, ActionSheetIOS, Alert, Animated, Image, Linking, Mod
 import { Field, Sheet } from '@/src/forms';
 import { CapybaraMoment, Card, PrimaryButton } from '@/src/ui';
 import { colors, fonts } from '@/src/theme';
+import { profilePhotoCropRect } from '@/src/profile-photo-crop';
 import { useTravel } from '@/src/store';
 import { ensureGuestIdentity, supabase } from '@/src/lib/supabase';
+import { authErrorMessage, signOut } from '@/src/lib/auth';
 import { completedTripCount, frameForProfile, LEVEL_PERKS, levelForCompletedTrips, PROFILE_FRAMES, TRAVELLER_ACCESSORIES, TRAVEL_LEVELS } from '@/src/travel-levels';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { canUseStyle } from '@/src/lib/entitlements';
+import { prepareFeedbackDraft, reuseFeedbackSubmissionId } from '@/src/feedback';
 
 function parseTripDate(value: string): Date | null {
   const iso = value.match(/^(\d{4})-(\d{2})-(\d{2})$/);
@@ -99,15 +104,15 @@ function ProfilePhotoCropper({ asset, onCancel, onDone }: { asset: ImagePicker.I
     if (!asset || saving) return;
     setSaving(true);
     try {
-      const visibleSourceSize = cropSize / (baseScale * zoom);
-      const left = clamp((sourceWidth - visibleSourceSize) / 2 - offset.x / (baseScale * zoom), 0, Math.max(0, sourceWidth - visibleSourceSize));
-      const top = clamp((sourceHeight - visibleSourceSize) / 2 - offset.y / (baseScale * zoom), 0, Math.max(0, sourceHeight - visibleSourceSize));
+      const crop = profilePhotoCropRect({ sourceWidth, sourceHeight, cropSize, baseScale, zoom, offsetX: offset.x, offsetY: offset.y });
       const result = await ImageManipulator.manipulateAsync(asset.uri, [
-        { crop: { originX: left, originY: top, width: visibleSourceSize, height: visibleSourceSize } },
+        { crop },
         { resize: { width: 800, height: 800 } },
       ], { compress: 0.8, format: ImageManipulator.SaveFormat.JPEG });
       await onDone(result.uri);
-    } catch {
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error('[Profile photo] Crop preparation failed', { message });
       Alert.alert('Could not prepare photo', 'Please choose the photo again.');
       setSaving(false);
     }
@@ -157,7 +162,7 @@ function ProfileDisclosure({ title, copy, expanded, onPress, children }: {
 }
 
 export default function ProfileScreen() {
-  const { profileName, profileBio = '', profilePhoto, pendingProfilePhoto, profilePhotoState, profilePhotoError, profileFrameId, profileAccessoryId, setProfilePhoto, retryProfilePhoto, setProfileFrame, setProfileAccessory, saveProfile, trips, selectedTrip, deleteTrip, setTripCompletionState, memoryBooksPublicByDefault, setMemoryBooksPublicByDefault } = useTravel();
+  const { profileName, profileBio = '', profilePhoto, pendingProfilePhoto, profilePhotoState, profilePhotoError, profileFrameId, profileAccessoryId, setProfilePhoto, retryProfilePhoto, setProfileFrame, setProfileAccessory, saveProfile, trips, selectedTrip, setTripCompletionState, deleteTrip, isPlus } = useTravel();
   const insets = useSafeAreaInsets();
   const [open, setOpen] = useState(false);
   const [levelsOpen, setLevelsOpen] = useState(false);
@@ -171,14 +176,74 @@ export default function ProfileScreen() {
   const [name, setName] = useState(profileName);
   const [bio, setBio] = useState(profileBio);
   const [cropAsset, setCropAsset] = useState<ImagePicker.ImagePickerAsset | null>(null);
+  const [localPhotoPreview, setLocalPhotoPreview] = useState<string | undefined>(undefined);
+  const [feedbackType, setFeedbackType] = useState<'problem' | 'feature' | null>(null);
+  const [feedbackTitle, setFeedbackTitle] = useState('');
+  const [feedbackDescription, setFeedbackDescription] = useState('');
+  const [feedbackSubmitting, setFeedbackSubmitting] = useState(false);
+  const feedbackSubmissionId = useRef<string | null>(null);
+  const feedbackDraftKey = useRef('');
   const previousLevel = useRef<number | null>(null);
   const celebrationOpacity = useRef(new Animated.Value(0)).current;
   const memoryCount = trips.reduce((total, trip) => total + trip.memories.length, 0);
   const completedTrips = useMemo(() => completedTripCount(trips), [trips]);
   const travelLevel = useMemo(() => levelForCompletedTrips(completedTrips), [completedTrips]);
-  const selectedFrame = useMemo(() => frameForProfile(travelLevel.level, profileFrameId), [profileFrameId, travelLevel.level]);
-  const selectedAccessory = useMemo(() => TRAVELLER_ACCESSORIES.find((item) => item.id === profileAccessoryId), [profileAccessoryId]);
-  const displayedProfilePhoto = pendingProfilePhoto ?? profilePhoto;
+  const selectedFrame = useMemo(() => isPlus ? frameForProfile(travelLevel.level, profileFrameId) : PROFILE_FRAMES[0], [isPlus, profileFrameId, travelLevel.level]);
+  const selectedAccessory = useMemo(() => isPlus ? TRAVELLER_ACCESSORIES.find((item) => item.id === profileAccessoryId) : undefined, [isPlus, profileAccessoryId]);
+  const displayedProfilePhoto = localPhotoPreview ?? pendingProfilePhoto ?? profilePhoto;
+  const signOutFromWeb = async () => {
+    try { await signOut(); router.replace('/auth' as never); }
+    catch (error) { Alert.alert('Could not sign out', authErrorMessage(error)); }
+  };
+
+  const openFeedback = (type: 'problem' | 'feature') => {
+    setFeedbackType(type);
+    setFeedbackTitle('');
+    setFeedbackDescription('');
+    feedbackSubmissionId.current = null;
+    feedbackDraftKey.current = '';
+  };
+
+  const submitFeedback = async () => {
+    if (!feedbackType || feedbackSubmitting) return;
+    const prepared = prepareFeedbackDraft(feedbackType, feedbackTitle, feedbackDescription);
+    if (!prepared.draft) {
+      Alert.alert('Add a little more', prepared.error || 'Please enter a title and description before sending.');
+      return;
+    }
+    const { title, description } = prepared.draft;
+    if (!supabase) {
+      Alert.alert('Could not send feedback', 'Please try again when Travino is connected.');
+      return;
+    }
+    setFeedbackSubmitting(true);
+    try {
+      const draftKey = `${feedbackType}|${title}|${description}`;
+      const reusableId = reuseFeedbackSubmissionId(feedbackSubmissionId.current, feedbackDraftKey.current, draftKey);
+      if (reusableId) feedbackSubmissionId.current = reusableId;
+      else {
+        feedbackSubmissionId.current = Crypto.randomUUID();
+        feedbackDraftKey.current = draftKey;
+      }
+      const { data, error } = await supabase.functions.invoke('feedbacknotify', {
+        body: { submissionId: feedbackSubmissionId.current, type: feedbackType, title, description },
+      });
+      if (error) throw error;
+      if (!data?.saved) throw new Error('Feedback was not saved.');
+      setFeedbackType(null);
+      setFeedbackTitle('');
+      setFeedbackDescription('');
+      feedbackSubmissionId.current = null;
+      feedbackDraftKey.current = '';
+      Alert.alert('Thanks!', 'We read every message.');
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Could not send feedback. Please try again.';
+      console.error('[Profile] Feedback submission failed', { message: message.slice(0, 160) });
+      Alert.alert('Could not send feedback', 'Please try again in a moment.');
+    } finally {
+      setFeedbackSubmitting(false);
+    }
+  };
   const hasGoldAccents = travelLevel.level >= 9;
   const savedTrips = trips.filter(trip => trip.id !== 'spain-2026');
   const manageableTrip = selectedTrip?.id !== 'spain-2026' ? selectedTrip : undefined;
@@ -272,21 +337,30 @@ export default function ProfileScreen() {
     ]);
   };
   const chooseProfilePhoto = async (source: 'camera' | 'library') => {
-    const permission = source === 'camera' ? await ImagePicker.requestCameraPermissionsAsync() : await ImagePicker.requestMediaLibraryPermissionsAsync();
-    if (!permission.granted) { showPermissionHelp(source === 'camera' ? 'camera' : 'photos'); return; }
     try {
+      const permission = source === 'camera' ? await ImagePicker.requestCameraPermissionsAsync() : await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!permission.granted) { showPermissionHelp(source === 'camera' ? 'camera' : 'photos'); return; }
       const result = source === 'camera'
         ? await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 1, cameraType: ImagePicker.CameraType.front })
         : await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 1, allowsMultipleSelection: false });
-      if (!result.canceled && result.assets[0]) setCropAsset(result.assets[0]);
-    } catch {
-      Alert.alert('Could not open camera', 'Please try again, or choose a photo from your library.');
+      if (result.canceled) return;
+      const asset = result.assets?.[0];
+      if (!asset?.uri) throw new Error('Image picker returned no asset URI');
+      setLocalPhotoPreview(asset.uri);
+      setCropAsset(asset);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      Alert.alert('Could not choose photo', message || 'Please try again, or choose a photo from your library.');
     }
   };
   const openPhotoActions = () => {
-    const takePhoto = () => { void chooseProfilePhoto('camera'); };
-    const chooseLibrary = () => { void chooseProfilePhoto('library'); };
-    const removePhoto = () => { void setProfilePhoto(undefined); };
+    const launchAfterSheetCloses = (source: 'camera' | 'library') => {
+      setOpen(false);
+      setTimeout(() => { void chooseProfilePhoto(source); }, 350);
+    };
+    const takePhoto = () => launchAfterSheetCloses('camera');
+    const chooseLibrary = () => launchAfterSheetCloses('library');
+    const removePhoto = () => { setLocalPhotoPreview(undefined); void setProfilePhoto(undefined); };
     if (Platform.OS === 'ios') {
       const options = ['Take photo', 'Choose from library', ...(displayedProfilePhoto ? ['Remove photo'] : []), 'Cancel'];
       ActionSheetIOS.showActionSheetWithOptions({ options, cancelButtonIndex: options.length - 1, destructiveButtonIndex: displayedProfilePhoto ? 2 : undefined, title: 'Profile picture', message: 'Choose a photo that helps your friends recognise you.' }, (index) => {
@@ -315,6 +389,7 @@ export default function ProfileScreen() {
         <LevelAvatar name={profileName} photoUri={displayedProfilePhoto} level={travelLevel.level} frame={selectedFrame} accessoryIcon={selectedAccessory?.icon as keyof typeof Ionicons.glyphMap | undefined} reduceMotion={reduceMotion} onPress={openLevels}/>
         <View style={s.rowBody}>
           <Text style={s.name}>{profileName || 'Your name'}</Text>
+          {isPlus && <View style={s.plusBadge}><Ionicons name="sparkles" size={16} color={colors.blue}/><Text style={s.plusBadgeText}>Pro</Text></View>}
           {travelLevel.level >= 10 && <View style={s.legendBadge}><Ionicons name="ribbon" size={18} color="#8A611B"/><Text style={s.legendBadgeText}>Legend</Text></View>}
           {Boolean(profileBio) && <Text style={s.profileCopy}>{profileBio}</Text>}
         </View>
@@ -362,16 +437,18 @@ export default function ProfileScreen() {
 
     <View style={s.profileSection}>
       <Text accessibilityRole="header" style={s.sectionTitle}>Settings</Text>
-      <Card style={s.settingsCard}>
-        <Text accessibilityRole="header" style={s.rowTitle}>Memory book privacy</Text>
-        <Text style={s.rowCopy}>Default visibility</Text>
-        <View style={s.visibilityChoices}>
-          <Pressable accessibilityRole="button" accessibilityLabel="Private memory books" accessibilityState={{ selected: !memoryBooksPublicByDefault }} onPress={() => setMemoryBooksPublicByDefault(false)} style={[s.visibilityChoice, !memoryBooksPublicByDefault && s.visibilityChoiceActive]}><Ionicons name="lock-closed-outline" size={24} color={!memoryBooksPublicByDefault ? '#FFFFFF' : colors.text}/><View style={s.rowBody}><Text style={[s.visibilityChoiceText, !memoryBooksPublicByDefault && s.visibilityChoiceTextActive]}>Private</Text><Text style={[s.visibilityChoiceCopy, !memoryBooksPublicByDefault && s.visibilityChoiceTextActive]}>Only you</Text></View>{!memoryBooksPublicByDefault && <Ionicons name="checkmark-circle" size={22} color="#FFFFFF"/>}</Pressable>
-          <Pressable accessibilityRole="button" accessibilityLabel="Memory books shared with friends" accessibilityState={{ selected: memoryBooksPublicByDefault }} onPress={() => setMemoryBooksPublicByDefault(true)} style={[s.visibilityChoice, memoryBooksPublicByDefault && s.visibilityChoiceActive]}><Ionicons name="people-outline" size={24} color={memoryBooksPublicByDefault ? '#FFFFFF' : colors.text}/><View style={s.rowBody}><Text style={[s.visibilityChoiceText, memoryBooksPublicByDefault && s.visibilityChoiceTextActive]}>Friends</Text><Text style={[s.visibilityChoiceCopy, memoryBooksPublicByDefault && s.visibilityChoiceTextActive]}>Accepted friends</Text></View>{memoryBooksPublicByDefault && <Ionicons name="checkmark-circle" size={22} color="#FFFFFF"/>}</Pressable>
-        </View>
-        <Text style={s.privacyHint}>You can change this for each book.</Text>
-        <View style={s.settingsDivider}/>
-        <ListRow icon="eye-outline" title="Welcome tour" onPress={() => router.push({ pathname: '/onboarding', params: { preview: '1', source: 'settings' } } as any)}/>
+      <Card style={s.groupCard}>
+        <ListRow icon="settings-outline" title="Settings" copy="Privacy and reminders" onPress={() => router.push('/settings' as never)}/>
+        {Platform.OS === 'web' && <><View style={s.rowDivider}/><ListRow icon="log-out-outline" title="Sign out" onPress={() => void signOutFromWeb()}/></>}
+      </Card>
+    </View>
+
+    <View style={s.profileSection}>
+      <Text accessibilityRole="header" style={s.sectionTitle}>Feedback</Text>
+      <Card style={s.groupCard}>
+        <ListRow icon="warning-outline" tint={colors.pinkSoft} iconColor={colors.pink} title="Report a problem" copy="Tell us what is not working" onPress={() => openFeedback('problem')}/>
+        <View style={s.rowDivider}/>
+        <ListRow icon="bulb-outline" tint={colors.purpleSoft} iconColor={colors.purple} title="Suggest a feature!" copy="Share an idea for Travino" onPress={() => openFeedback('feature')}/>
       </Card>
     </View>
 
@@ -389,10 +466,16 @@ export default function ProfileScreen() {
         {profilePhotoState === 'saving' && <Text accessibilityLiveRegion="polite" style={s.photoStatus}><Ionicons name="cloud-upload-outline" size={13} color={colors.muted}/> Saving photo…</Text>}
         {profilePhotoState === 'saved' && displayedProfilePhoto && <Text accessibilityLiveRegion="polite" style={s.photoSaved}><Ionicons name="checkmark-circle" size={13} color="#36855E"/> Saved</Text>}
         {profilePhotoState === 'retry' && <Pressable accessibilityRole="button" accessibilityLabel={profilePhotoError ? 'Retry profile photo upload after a save error' : 'Retry profile photo upload'} onPress={retryProfilePhoto} style={s.retryPhoto}><Ionicons name="refresh" size={14} color={colors.pink}/><Text style={s.retryPhotoText}>Retry photo upload</Text></Pressable>}
+        {profilePhotoState === 'retry' && profilePhotoError ? <Text selectable style={s.photoErrorDetails}>{profilePhotoError}</Text> : null}
       </View>
       <Field value={name} onChangeText={setName} placeholder="Your name"/><Field value={bio} onChangeText={setBio} placeholder="A little about you" multiline/><Text style={s.profileHint}>Shown to accepted friends when you share a book.</Text><PrimaryButton title="Save profile" icon="checkmark" onPress={save} disabled={!name.trim()}/>
     </Sheet>
-    <ProfilePhotoCropper asset={cropAsset} onCancel={() => setCropAsset(null)} onDone={async (uri) => { await setProfilePhoto(uri); setCropAsset(null); }}/>
+    <ProfilePhotoCropper asset={cropAsset} onCancel={() => { setCropAsset(null); setLocalPhotoPreview(undefined); }} onDone={async (uri) => { await setProfilePhoto(uri); setLocalPhotoPreview(undefined); setCropAsset(null); }}/>
+    <Sheet visible={feedbackType !== null} title={feedbackType === 'problem' ? 'Report a problem' : 'Suggest a feature!'} onClose={() => { if (!feedbackSubmitting) setFeedbackType(null); }}>
+      <Field value={feedbackTitle} onChangeText={setFeedbackTitle} placeholder="Title"/>
+      <Field value={feedbackDescription} onChangeText={setFeedbackDescription} placeholder="Description" multiline/>
+      <PrimaryButton title={feedbackSubmitting ? 'Sending…' : 'Send feedback'} icon="paper-plane-outline" onPress={submitFeedback} disabled={feedbackSubmitting || !feedbackTitle.trim() || !feedbackDescription.trim()}/>
+    </Sheet>
     <Sheet visible={levelsOpen} title="Travel levels" onClose={() => setLevelsOpen(false)}>
       <Text style={s.levelSheetTitle}>Level {travelLevel.level} · {travelLevel.title}</Text>
       <Text style={s.levelSheetIntro}>{levelCopy}</Text>
@@ -409,8 +492,8 @@ export default function ProfileScreen() {
         </ProfileDisclosure>
       </> : <>
       <Text style={s.framePickerTitle}>Profile frame</Text>
-      <View style={s.framePicker}>{PROFILE_FRAMES.map((frame) => { const locked = frame.unlockLevel > travelLevel.level; const selected = selectedFrame.id === frame.id; return <Pressable key={frame.id} accessibilityRole="button" accessibilityState={{ disabled: locked, selected }} disabled={locked} onPress={() => setProfileFrame(frame.id)} style={({ pressed }) => [s.frameChoice, selected && s.frameChoiceSelected, locked && s.frameChoiceLocked, pressed && !locked && s.pressed]}><View style={[s.framePreview, { borderColor: frame.colors[0] }]}><View style={[s.framePreviewInner, { borderColor: frame.colors[1] }]}/></View><View style={{ flex: 1 }}><Text style={s.frameChoiceTitle}>{frame.title}</Text><Text style={s.frameChoiceCopy}>{locked ? `Unlocks at Level ${frame.unlockLevel}` : selected ? 'Selected' : `Unlocked at Level ${frame.unlockLevel}`}</Text></View>{locked ? <Ionicons name="lock-closed-outline" size={16} color={colors.muted}/> : selected ? <Ionicons name="checkmark-circle" size={19} color={colors.blue}/> : null}</Pressable>; })}</View>
-      {travelLevel.level >= 5 && <><Text style={s.framePickerTitle}>Traveller accessory</Text><View style={s.accessoryChoices}>{TRAVELLER_ACCESSORIES.map((accessory) => { const selected = selectedAccessory?.id === accessory.id; return <Pressable key={accessory.id} accessibilityRole="button" accessibilityState={{ selected }} onPress={() => setProfileAccessory(accessory.id)} style={({ pressed }) => [s.accessoryChoice, selected && s.accessoryChoiceSelected, pressed && s.pressed]}><Ionicons name={accessory.icon as keyof typeof Ionicons.glyphMap} size={19} color={selected ? colors.blue : colors.muted}/><Text style={[s.accessoryChoiceText, selected && s.accessoryChoiceTextSelected]}>{accessory.title}</Text></Pressable>; })}</View></>}
+      <View style={s.framePicker}>{PROFILE_FRAMES.map((frame) => { const locked = !canUseStyle('frameColor', isPlus) || frame.unlockLevel > travelLevel.level; const selected = selectedFrame.id === frame.id; return <Pressable key={frame.id} accessibilityRole="button" accessibilityState={{ selected }} onPress={() => locked ? router.push({ pathname: '/premium', params: { after: 'tabs', reason: 'style-lock' } } as never) : setProfileFrame(frame.id)} style={({ pressed }) => [s.frameChoice, selected && s.frameChoiceSelected, locked && s.frameChoiceLocked, pressed && s.pressed]}><View style={[s.framePreview, { borderColor: frame.colors[0] }]}><View style={[s.framePreviewInner, { borderColor: frame.colors[1] }]}/></View><View style={{ flex: 1 }}><Text style={s.frameChoiceTitle}>{frame.title}</Text><Text style={s.frameChoiceCopy}>{locked ? (!isPlus ? 'Pro' : `Unlocks at Level ${frame.unlockLevel}`) : selected ? 'Selected' : `Unlocked at Level ${frame.unlockLevel}`}</Text></View>{locked ? <Ionicons name="lock-closed-outline" size={16} color={colors.muted}/> : selected ? <Ionicons name="checkmark-circle" size={19} color={colors.blue}/> : null}</Pressable>; })}</View>
+      {travelLevel.level >= 5 && <><Text style={s.framePickerTitle}>Traveller accessory</Text><View style={s.accessoryChoices}>{TRAVELLER_ACCESSORIES.map((accessory) => { const selected = selectedAccessory?.id === accessory.id; const locked = !canUseStyle('accessory', isPlus); return <Pressable key={accessory.id} accessibilityRole="button" accessibilityState={{ selected }} onPress={() => locked ? router.push({ pathname: '/premium', params: { after: 'tabs', reason: 'style-lock' } } as never) : setProfileAccessory(accessory.id)} style={({ pressed }) => [s.accessoryChoice, selected && s.accessoryChoiceSelected, locked && s.frameChoiceLocked, pressed && s.pressed]}><Ionicons name={accessory.icon as keyof typeof Ionicons.glyphMap} size={19} color={selected ? colors.blue : colors.muted}/><Text style={[s.accessoryChoiceText, selected && s.accessoryChoiceTextSelected]}>{accessory.title}</Text>{locked && <><Ionicons name="lock-closed-outline" size={14} color={colors.muted}/><Text style={s.accessoryChoiceText}>Pro</Text></>}</Pressable>; })}</View></>}
       </>}
     </Sheet>
   </ScrollView>;
@@ -446,6 +529,9 @@ const s = StyleSheet.create({
   legendCrown: { position: 'absolute', top: -8, right: 8, width: 28, height: 28, borderRadius: 14, alignItems: 'center', justifyContent: 'center', backgroundColor: '#FFE7A2', borderWidth: 2, borderColor: colors.surface },
   legendBadge: { alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 10, paddingVertical: 5, borderRadius: 12, marginTop: 6, backgroundColor: '#FFF0C4' },
   legendBadgeText: { color: '#8A611B', fontSize: 16, lineHeight: 23, fontWeight: '700' },
+  plusBadge: { alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 10, paddingVertical: 5, borderRadius: 12, marginTop: 6, backgroundColor: colors.blueSoft },
+  plusBadgeText: { color: colors.blue, fontSize: 16, lineHeight: 23, fontWeight: '700' },
+  photoErrorDetails: { color: colors.muted, fontFamily: 'Courier', fontSize: 13, lineHeight: 18 },
   stats: { flexDirection: 'row', alignItems: 'center', borderRadius: 20, paddingVertical: 16, backgroundColor: '#F7F0E5', borderWidth: 1, borderColor: '#EDE0D0' },
   stat: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 10 },
   statDivider: { height: 44, width: 1, backgroundColor: '#DACBB9' },

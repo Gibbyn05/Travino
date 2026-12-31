@@ -2,12 +2,15 @@ import { Ionicons } from '@expo/vector-icons';
 import * as Linking from 'expo-linking';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Alert, Image, Keyboard, Pressable, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
+import { Alert, Image, Keyboard, Pressable, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
 import { Field, Sheet } from '@/src/forms';
 import { AccentText, CapybaraMoment, Card, PrimaryButton } from '@/src/ui';
 import { colors, fonts } from '@/src/theme';
+import { CapybaraLoader } from '@/src/capybara-loader';
+
 import { ensureGuestIdentity, supabase } from '@/src/lib/supabase';
 import { useTravel } from '@/src/store';
+import { TripInvites } from '@/src/trip-invites';
 
 type SocialProfile = {
   friendship_id: string;
@@ -32,22 +35,55 @@ export default function FriendsTab() {
   const [open, setOpen] = useState(false);
   const [inviteSent, setInviteSent] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [usernameError, setUsernameError] = useState('');
+  const [usernameErrorDetails, setUsernameErrorDetails] = useState('');
   const [busyId, setBusyId] = useState('');
   const [relationships, setRelationships] = useState<SocialProfile[]>([]);
 
   const refresh = useCallback(async () => {
-    if (!supabase) { setLoading(false); return; }
     setLoading(true);
+    setUsernameError('');
+    setUsernameErrorDetails('');
+    if (!supabase) {
+      setProfile(null);
+      setUsernameError('Could not load your Travino username. Tap Retry.');
+      setUsernameErrorDetails('Supabase client is not configured. Missing EXPO_PUBLIC_SUPABASE_URL or EXPO_PUBLIC_SUPABASE_ANON_KEY.');
+      setLoading(false);
+      return;
+    }
+
     try {
       const user = await ensureGuestIdentity();
       if (!user) throw new Error('Sign in to connect with friends.');
+      const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
+      if (sessionError) throw sessionError;
+      if (!sessionData.session || sessionData.session.user.id !== user.id) throw new Error('Supabase session is missing or expired');
       const { data: ownProfile, error: profileError } = await supabase.rpc('ensure_my_profile', { p_display_name: profileName || 'Traveler' });
       if (profileError) throw profileError;
-      setProfile({ username: String(ownProfile?.username || ''), friend_code: String(ownProfile?.friend_code || '') });
+      const { data: selectedProfile, error: selectError } = await supabase.from('profiles').select('username, friend_code').eq('id', user.id).maybeSingle();
+      if (selectError) throw selectError;
+      if (!selectedProfile) throw new Error('profiles select returned no row');
+      const profileRecord = selectedProfile;
+      const username = String(profileRecord?.username || '').trim();
+      if (!username) throw new Error('profiles select returned no username');
+      setProfile({ username, friend_code: String(profileRecord?.friend_code || '') });
+    } catch (error) {
+      console.error('[Friends] Could not load Travino profile/username', error);
+      setProfile(null);
+      setRelationships([]);
+      setUsernameError('Could not load your Travino username. Tap Retry.');
+      setUsernameErrorDetails(formatSupabaseError(error));
+      setLoading(false);
+      return;
+    }
+
+    try {
       const { data, error } = await supabase.rpc('my_friendships');
       if (error) throw error;
       setRelationships((data || []) as SocialProfile[]);
-    } catch {
+    } catch (error) {
+      console.error('[Friends] Could not load friendships', error);
+      setRelationships([]);
       Alert.alert('Friends are taking a moment', 'Try again when you are online.');
     } finally { setLoading(false); }
   }, [profileName]);
@@ -112,16 +148,17 @@ export default function FriendsTab() {
       <View style={s.headingCopy}><Text style={s.eyebrow}>Your travel circle</Text><Text accessibilityRole="header" style={s.pageTitle}>Friends</Text></View>
       {!(open && inviteSent) && <CapybaraMoment size={96} variant="friends"/>}
     </View>
+    <TripInvites/>
     <Card style={s.inviteCard}>
       <Text accessibilityRole="header" style={s.cardTitle}>Bring a friend</Text>
       <PrimaryButton title="Add a friend" icon="person-add-outline" onPress={openAddFriend}/>
       <View style={s.shareSection}>
-        <View style={s.handleGroup}><Text style={s.handleLabel}>Your username</Text><Text selectable style={s.handle}>{profile?.username ? `@${profile.username}` : 'Setting up…'}</Text></View>
+        <View style={s.handleGroup}><Text style={s.handleLabel}>Your username</Text>{profile?.username ? <Text selectable style={s.handle}>@{profile.username}</Text> : usernameError ? <View style={s.usernameError}><Text style={s.usernameErrorText}>{usernameError}</Text>{usernameErrorDetails ? <Text selectable style={s.usernameErrorDetails}>{usernameErrorDetails}</Text> : null}<Pressable accessibilityRole="button" accessibilityLabel="Retry loading your Travino username" onPress={refresh} disabled={loading} style={({ pressed }) => [s.usernameRetry, pressed && s.pressed]}><Text style={s.shareText}>Retry</Text></Pressable></View> : <Text style={s.handle}>Loading…</Text>}</View>
         <Pressable accessibilityRole="button" accessibilityLabel="Share your friend invite" disabled={!profile?.username} onPress={shareInvite} style={({ pressed }) => [s.shareButton, (pressed || !profile?.username) && s.pressed]}><Ionicons name="share-outline" size={21} color={colors.blue}/><Text style={s.shareText}>Share invite link</Text></Pressable>
       </View>
     </Card>
 
-    {loading && <ActivityIndicator color={colors.blue} style={{ marginTop: 24 }}/>}
+    {loading && <CapybaraLoader size={56}/>}
     {!loading && incoming.length > 0 && <View style={s.section}><AccentText text="Friend requests" style={s.sectionTitle}/>{incoming.map((friend) => <RequestRow key={friend.friendship_id} friend={friend} busy={busyId === friend.friendship_id} onAccept={() => respond(friend.friendship_id, true)} onReject={() => respond(friend.friendship_id, false)}/>)}</View>}
     {!loading && outgoing.length > 0 && <View style={s.section}><AccentText text="Sent requests" style={s.sectionTitle}/>{outgoing.map((friend) => <View key={friend.friendship_id} style={s.pendingRow}><FriendAvatar name={friend.display_name} uri={friend.avatar_url}/><View style={s.friendIdentity}><Text style={s.friendName}>{friend.display_name}</Text><Text style={s.friendDetail}>Waiting for a reply</Text></View><Ionicons name="time-outline" size={19} color={colors.muted}/></View>)}</View>}
     {!loading && <View style={s.section}><AccentText text="Your friends" style={s.sectionTitle}/>{accepted.length ? accepted.map((friend) => <FriendRow key={friend.friendship_id} friend={friend} onChat={() => router.push({ pathname: '/friends/chat/[userId]', params: { userId: friend.profile_id, friendshipId: friend.friendship_id, name: friend.display_name } } as never)} onOpenBooks={() => router.push({ pathname: '/friends/[userId]', params: { userId: friend.profile_id, name: friend.display_name } } as never)} onRemove={() => removeFriend(friend)}/>) : <View style={s.empty}><Text style={s.emptyCopy}>Your friends appear here after they accept.</Text></View>}</View>}
@@ -167,6 +204,15 @@ function FriendRow({ friend, onChat, onOpenBooks, onRemove }: { friend: SocialPr
   </View>;
 }
 
+function formatSupabaseError(error: unknown) {
+  const value = error as { message?: unknown; code?: unknown; details?: unknown; hint?: unknown } | null;
+  const lines = [`message: ${String(value?.message ?? (error instanceof Error ? error.message : error))}`];
+  if (value?.code) lines.push(`code: ${String(value.code)}`);
+  if (value?.details) lines.push(`details: ${String(value.details)}`);
+  if (value?.hint) lines.push(`hint: ${String(value.hint)}`);
+  return lines.join('\n');
+}
+
 const s = StyleSheet.create({
   page: { flex: 1, backgroundColor: colors.background },
   content: { paddingHorizontal: 16, paddingTop: 58, paddingBottom: 132 },
@@ -180,6 +226,10 @@ const s = StyleSheet.create({
   handleGroup: { gap: 3 },
   handleLabel: { color: colors.muted, fontSize: 17, lineHeight: 24 },
   handle: { color: colors.text, fontSize: 24, lineHeight: 32, fontWeight: '700' },
+  usernameError: { gap: 6 },
+  usernameErrorText: { color: colors.coral, fontSize: 17, lineHeight: 25 },
+  usernameErrorDetails: { color: colors.muted, fontFamily: 'Courier', fontSize: 13, lineHeight: 18 },
+  usernameRetry: { minHeight: 44, alignSelf: 'flex-start', justifyContent: 'center' },
   shareButton: { minHeight: 48, alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 9, paddingVertical: 8 },
   shareText: { flexShrink: 1, color: colors.blue, fontSize: 18, lineHeight: 26, fontWeight: '600' },
   section: { marginTop: 28, gap: 12 },
